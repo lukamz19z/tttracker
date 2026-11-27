@@ -2,8 +2,7 @@ import { withoutDeletedPhotos } from "@/lib/offline/quality-photo-tombstones";
 import { fetch as binaryFetch } from "expo/fetch";
 import { Image as NativeImage } from "react-native";
 import { manuallyOffline } from "@/lib/offline/connectivity";
-import { offlineFileExists } from "@/lib/offline/files";
-import { getOfflineDirectoryUri, persistOfflineFile, removeOfflineFile } from "@/lib/offline/files";
+import { getOfflineDirectoryUri, offlineFileExists, persistOfflineFile, removeOfflineFile } from "@/lib/offline/files";
 import { reconcileRevisionDetail } from "@/lib/offline/revision-workspaces";
 import { filterDeletedRevisions, revisionDeletion } from "@/lib/offline/revision-deletions";
 import { canonicalCaptureTime } from "../../../lib/quality/date-time";
@@ -12,7 +11,7 @@ import * as Sharing from "expo-sharing";
 
 import { ApiRequestError, apiFetch, apiJson } from "@/lib/api/client";
 import { logMobilePerf } from "@/lib/perf-trace";
-import { getCache, setCache } from "@/lib/offline/db";
+import { getCache, setCache, queueRows } from "@/lib/offline/db";
 import type {
   DefectAssignee,
   DefectStatus,
@@ -229,15 +228,22 @@ export async function listQualityRevisions(input: {
   );
   payload.rows=await filterDeletedRevisions(input.projectId,payload.rows);
 
+  const revisionListCacheKey=listKey("revisions",input.projectId,query,status,offset,{towerId,memberNumber,inspectionStage});
+  if(payload.rows.length===0){
+    const [cached,queued]=await Promise.all([
+      getCache<QualityListPage<QualityRevisionListRow>>(revisionListCacheKey),
+      queueRows(),
+    ]);
+    const hasPendingProjectQuality=queued.some(row=>row.kind.startsWith("quality_") &&
+      String((row.payload as {projectId?:unknown;project_id?:unknown}).projectId || (row.payload as {project_id?:unknown}).project_id || "")===input.projectId);
+    if(hasPendingProjectQuality && (cached?.value.rows?.length||0)>0){
+      if(__DEV__)console.debug("[quality-list] retained cached revisions after empty refresh with queued work",{projectId:input.projectId,cachedRows:cached?.value.rows.length||0});
+      return cached!.value;
+    }
+  }
+
   await setCache(
-    listKey(
-      "revisions",
-      input.projectId,
-      query,
-      status,
-      offset,
-      { towerId, memberNumber, inspectionStage },
-    ),
+    revisionListCacheKey,
     payload,
   );
 
@@ -511,15 +517,18 @@ export async function uploadQualityPhoto(input: {
   evidencePhase?: string;
 }) {
   if (!offlineFileExists(input.uri)) throw new Error("Local evidence file could not be found.");
-  if(!canonicalCaptureTime(input.capturedAt)) throw new Error("The photo's capture timestamp is missing or invalid. Reopen the evidence before retrying.");
+  const capturedAt=canonicalCaptureTime(input.capturedAt);
+  if(input.capturedAt && !capturedAt) throw new Error("The photo's capture timestamp is invalid. The original remains saved in the sync queue.");
   const original = new File(input.uri);
   const clientMutationId = input.clientMutationId || input.name;
-  const dimensions = await new Promise<{width:number;height:number}>((resolve,reject) => NativeImage.getSize(input.uri,(width,height)=>resolve({width,height}),reject));
+  // Dimensions are diagnostic only; older Android content URIs and some iOS
+  // file URLs cannot be resolved by Image.getSize even though File can read them.
+  const dimensions = await new Promise<{width:number;height:number}>((resolve) => NativeImage.getSize(input.uri,(width,height)=>resolve({width,height}),()=>resolve({width:0,height:0})));
   const annotatedSize = input.annotatedUri && new File(input.annotatedUri).exists ? new File(input.annotatedUri).size : null;
   if (__DEV__) console.debug("Quality upload payload", { operation: "quality_evidence_upload", method: "PUT", endpoint: "scoped SharePoint upload session", contentType: input.mimeType, transport: "binary chunks", originalBytes: original.size, localAnnotatedBytes: annotatedSize, uploadBytes: original.size, ...dimensions, clientMutationId });
   const sessionStarted=Date.now();
   const session = await apiJson<{uploadUrl?:string;ticket?:string;file?:{id:string}}>("/api/quality/files/upload-session", {
-    method: "POST", body: JSON.stringify({ ...input, uri: undefined, annotatedUri: undefined, size: original.size, clientMutationId }),
+    method: "POST", body: JSON.stringify({ ...input, capturedAt:capturedAt||"", uri: undefined, annotatedUri: undefined, size: original.size, clientMutationId }),
     qualityDiagnostic: { operation: "quality_evidence_upload_session", stage: input.fileRole, clientMutationId },
   });
   logMobilePerf("quality.photo.metadata",{module:"quality",operation:"quality.photo.metadata",projectId:input.projectId,recordId:input.revisionItemId||input.defectId||null,phase:input.fileRole,durationMs:Date.now()-sessionStarted,outcome:"success"});

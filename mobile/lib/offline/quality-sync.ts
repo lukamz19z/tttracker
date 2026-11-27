@@ -7,11 +7,14 @@ import { withQualityOperation } from "./quality-operation-lock";
 import { revisionDeletion } from "./revision-deletions";
 import { createClientId } from "@/lib/client-id";
 import { listRevisionWorkspaces, saveRevisionWorkspace } from "./revision-workspaces";
-import { queueRows, getCache, setCache,removeCache } from "./db";
+import { queueRows, getCache, setCache,removeCache,replaceQueuePayload } from "./db";
 import { apiJson } from "@/lib/api/client";
 import { logMobilePerf } from "@/lib/perf-trace";
 import { enqueue, type QueueRecord } from "@/lib/offline/db";
-import { removeOfflineFile, offlineFileExists } from "@/lib/offline/files";
+import { removeOfflineFile, offlineFileExists, getOfflineDirectoryUri, persistOfflineFile } from "@/lib/offline/files";
+import { File } from "expo-file-system";
+import { requireOptionalNativeModule } from "expo";
+import { normalizeLegacyQualityPhoto, normalizeLegacyQualityQueueRecord } from "./quality-photo-queue-normalizer";
 import { uploadQualityPhoto, refreshQualityRevisionDetail, refreshQualityDefectDetail, updateDefect } from "@/lib/api/quality";
 import type {
   DefectSeverity,
@@ -140,6 +143,18 @@ export type OfflineRevisionItemUpdate = {
   afterPhotos: LocalQualityPhoto[];
 };
 
+/** Upgrade legacy persisted queue shapes without deleting or replacing a mutation. */
+export async function normalizeQualityQueueRecord(record:QueueRecord){
+  const normalized=normalizeLegacyQualityQueueRecord(record);
+  if(JSON.stringify(normalized.payload)!==JSON.stringify(record.payload)){
+    await replaceQueuePayload(record.id,normalized.payload);
+    if(__DEV__)console.debug("[quality-sync] upgraded queued mutation payload",{
+      mutationId:record.id,mutationType:record.kind,projectId:(normalized.payload as {projectId?:string}).projectId||null,
+    });
+  }
+  return normalized;
+}
+
 export async function enqueueDefectCreate(
   input: Omit<OfflineDefectCreate, "clientMutationId">,
 ) {
@@ -245,6 +260,120 @@ export async function cleanupQualityPhotos(
   }
 }
 
+function readQualityFileSize(uri:string) {
+  try{return new File(uri).size;}catch{return null;}
+}
+
+async function sniffQualityImageMimeType(uri:string) {
+  let handle:ReturnType<File["open"]>|null=null;
+  try{
+    handle=new File(uri).open();
+    const bytes=handle.readBytes(16);
+    handle.close();handle=null;
+    if(bytes.length>=3 && bytes[0]===0xff && bytes[1]===0xd8 && bytes[2]===0xff)return "image/jpeg";
+    if(bytes.length>=8 && bytes[0]===0x89 && bytes[1]===0x50 && bytes[2]===0x4e && bytes[3]===0x47)return "image/png";
+    if(bytes.length>=12 && String.fromCharCode(...bytes.slice(4,8))==="ftyp"){
+      const brand=String.fromCharCode(...bytes.slice(8,12)).toLowerCase();
+      if(["heic","heix","hevc","hevx","mif1","msf1"].includes(brand))return "image/heic";
+      if(brand==="avif" || brand==="avis")return "image/avif";
+    }
+  }catch{/* The URI may be an older platform-specific content URI. */}
+  finally{try{handle?.close();}catch{/* Already closed. */}}
+  return null;
+}
+
+type NativeImageManipulator={manipulate:(uri:string)=>{renderAsync:()=>Promise<{saveAsync:(options:{compress:number;format:"jpeg"})=>Promise<{uri:string}>}>}};
+async function makeJpegDerivative(uri:string){
+  const manipulator=requireOptionalNativeModule<NativeImageManipulator>("ExpoImageManipulator");
+  if(!manipulator)throw new Error("This queued HEIC photo needs the Quality image repair update. Its original is still saved and queued; update the app and retry.");
+  const rendered=await manipulator.manipulate(uri).renderAsync();
+  return rendered.saveAsync({compress:0.92,format:"jpeg"});
+}
+
+async function prepareQualityPhotoForUpload(raw:LocalQualityPhoto,projectId:string,role:string):Promise<LocalQualityPhoto>{
+  const normalized=normalizeLegacyQualityPhoto(raw);
+  const candidates=[
+    normalized.localUri,normalized.originalUri,normalized.uri,
+    String((raw as unknown as Record<string,unknown>).fileUri||""),
+    String((raw as unknown as Record<string,unknown>).file_uri||""),
+    String((raw as unknown as Record<string,unknown>).localPath||""),
+    String((raw as unknown as Record<string,unknown>).local_path||""),
+  ].map(value=>typeof value==="string"?value.trim():"").filter((value,index,all)=>Boolean(value)&&all.indexOf(value)===index);
+  const cachedUris=await Promise.all([
+    getCache<string>(`quality:pending-photo-uri:${projectId}:${normalized.id}`),
+    getCache<string>(`quality:offline-photo:${projectId}:${normalized.id}`),
+    getCache<string>(`quality:preview:${normalized.id}`),
+  ]);
+  for(const cached of cachedUris){
+    if(cached?.value && offlineFileExists(cached.value))candidates.unshift(cached.value);
+  }
+  let source=candidates.find(offlineFileExists)||"";
+  if(!source){
+    const annotation=(await getCache<LocalQualityPhoto>(`quality:photo-annotation:${normalized.id}`))?.value;
+    const recovered=[annotation?.originalUri,annotation?.uri].find(offlineFileExists);
+    if(recovered)source=recovered;
+  }
+  if(!source)throw new Error("The saved Quality photo file is missing on this device. Keep this item queued and contact support; do not delete the evidence.");
+
+  // Existing queue rows sometimes point at cache/content URIs. Copy those to
+  // Documents once and keep the stable path for subsequent retries/restarts.
+  const persistentRoot=getOfflineDirectoryUri();
+  if(!source.startsWith(persistentRoot)){
+    try{
+      source=await persistOfflineFile(source,`quality-pending-${normalized.id}`);
+      await setCache(`quality:pending-photo-uri:${projectId}:${normalized.id}`,source);
+    }catch(error){
+      if(!offlineFileExists(source))throw error;
+      // A still-readable legacy content URI may upload now; leave the queue item intact.
+    }
+  }
+  const conversionKey=`quality:pending-photo-conversion:${projectId}:${normalized.id}`;
+  const cachedConversion=(await getCache<string>(conversionKey))?.value;
+  if(cachedConversion && offlineFileExists(cachedConversion)){
+    return {...normalized,uri:source,originalUri:source,localUri:source,uploadUri:cachedConversion,mimeType:"image/jpeg",name:withPhotoExtension(normalized.name,"jpg")};
+  }
+  const sniffed=await sniffQualityImageMimeType(source);
+  const inferred=sniffed||normalized.mimeType;
+  if(inferred.startsWith("image/") && !["image/jpeg","image/png"].includes(inferred)){
+    // iOS Photos can return original HEIC bytes despite ImagePicker quality.
+    // Keep that source untouched; create one persistent JPEG derivative for the
+    // existing JPEG/PNG-only upload API and reuse it on retries.
+    const converted=await makeJpegDerivative(source);
+    const uploadUri=await persistOfflineFile(converted.uri,`quality-upload-${normalized.id}`);
+    await removeOfflineFile(converted.uri);
+    await setCache(conversionKey,uploadUri);
+    if(__DEV__)console.debug("[quality-sync] converted queued image for upload",{
+      mutationId:normalized.id,projectId,photoType:role,sourceMimeType:inferred,originalBytes:readQualityFileSize(source),uploadBytes:readQualityFileSize(uploadUri),
+    });
+    return {...normalized,uri:source,originalUri:source,localUri:source,uploadUri,mimeType:"image/jpeg",name:withPhotoExtension(normalized.name,"jpg")};
+  }
+  const extension=inferred==="image/png"?"png":"jpg";
+  const name=withPhotoExtension(normalized.name,extension);
+  const result={...normalized,uri:source,originalUri:source,localUri:source,name,mimeType:inferred};
+  if(__DEV__ && inferred!==normalized.mimeType)console.debug("[quality-sync] repaired queued photo metadata",{
+    mutationId:result.id,projectId,photoType:role,filename:name,previousMimeType:normalized.mimeType,mimeType:inferred,
+    extension,fileExists:offlineFileExists(source),fileSize:readQualityFileSize(source),
+  });
+  return result;
+}
+
+function withPhotoExtension(name:string,extension:"jpg"|"png"){
+  const stem=name.replace(/\.[^.]+$/,"" )||"quality-evidence";
+  return `${stem}.${extension}`;
+}
+
+function qualityUploadValidationFailure(input:{projectId:string;towerId:string;photo:LocalQualityPhoto;role:string;size:number}){
+  if(!input.projectId)return "Queued photo is missing its project reference.";
+  if(!input.towerId)return "Queued photo is missing its tower reference.";
+  if(!input.photo.id)return "Queued photo is missing its stable upload identity.";
+  if(!["defect_photo","before_photo","after_photo"].includes(input.role))return "Queued photo has an unsupported Before/After type.";
+  if(!["image/jpeg","image/png"].includes(input.photo.mimeType))return input.photo.mimeType==="image/heic"||input.photo.mimeType==="image/avif"
+    ? "This saved image is HEIC/AVIF. The original is retained, but this server accepts JPEG or PNG evidence only."
+    : `Queued photo has unsupported image type (${input.photo.mimeType||"missing MIME type"}).`;
+  if(!Number.isSafeInteger(input.size)||input.size<1)return "Queued photo has an invalid file size.";
+  return "";
+}
+
 async function uploadPhotos({
   projectId,
   towerId,
@@ -267,14 +396,29 @@ async function uploadPhotos({
 }) {
   if (!photos.length) return;
   const concurrency=3;
-  const failures:string[]=[];
-  await mapWithConcurrency(photos,concurrency,async photo=>{
+  const failures:{id:string;message:string}[] = [];
+  await mapWithConcurrency(photos,concurrency,async (photo,index)=>{
       const startedAt=Date.now();
     try {
+      photo = await prepareQualityPhotoForUpload(photo, projectId, role);
+      // Persist repaired aliases/paths on the mutation array so a network
+      // failure can checkpoint the repair for the next retry.
+      photos[index]=photo;
       if(await photoDeleted(photo.id))return;
       const receiptKey = `quality:evidence-receipt:${projectId}:${revisionItemId || defectId}:${role}:${photo.id}`;
       if (await getCache<{ id: string }>(receiptKey)) return;
-      if (!offlineFileExists(photo.originalUri || photo.uri)) throw new Error("Local evidence file could not be found.");
+      const fileUri = photo.uploadUri || photo.originalUri || photo.uri;
+      const file = new File(fileUri);
+      if (!file.exists || file.size < 1 || !Number.isSafeInteger(file.size)) throw new Error("Local evidence file could not be found or has no readable size.");
+      const validationFailure = qualityUploadValidationFailure({projectId,towerId,photo,role,size:file.size});
+      if(validationFailure){
+        if(__DEV__)console.warn("[QUALITY SYNC INVALID PHOTO]",{
+          mutationId:photo.id,mutationType:role,projectId,towerId,revisionId:revisionId||null,itemId:revisionItemId||null,
+          photoType:role,localUri:fileUri,filename:photo.name,mimeType:photo.mimeType,
+          fileExists:file.exists,fileSize:file.size,validationFailure,
+        });
+        throw new Error(validationFailure);
+      }
       const uploaded = await uploadQualityPhoto({
       projectId,
       towerId,
@@ -282,7 +426,7 @@ async function uploadPhotos({
       revisionItemId,
       defectId,
       fileRole: role,
-      uri: photo.originalUri || photo.uri,
+      uri: fileUri,
       name: photo.name,
       mimeType: photo.mimeType,
       capturedAt: photo.capturedAt,
@@ -294,12 +438,19 @@ async function uploadPhotos({
       await setCache(receiptKey, uploaded.file);
       await setCache(`quality:photo-server:${photo.id}`,{...uploaded.file,project_id:projectId,revision_id:revisionId,revision_item_id:revisionItemId});
       logMobilePerf("quality.photo.upload",{module:"quality",operation:"quality.photo.upload",projectId,recordId:revisionItemId||defectId||null,phase:role,durationMs:Date.now()-startedAt,outcome:"success"});
-    }catch{
-      failures.push(photo.id);
+    }catch(error){
+      const message=error instanceof Error?error.message:"Quality photo upload failed.";
+      failures.push({id:photo.id,message});
+      if(__DEV__)console.warn("[QUALITY SYNC INVALID PHOTO]",{
+        mutationId:photo.id,mutationType:role,projectId,towerId,revisionId:revisionId||null,itemId:revisionItemId||null,
+        photoType:role,localUri:photo.originalUri||photo.uri,filename:photo.name,mimeType:photo.mimeType,
+        fileExists:offlineFileExists(photo.originalUri||photo.uri),fileSize:readQualityFileSize(photo.originalUri||photo.uri),
+        validationFailure:message,
+      });
       logMobilePerf("quality.photo.upload",{module:"quality",operation:"quality.photo.upload",projectId,recordId:revisionItemId||defectId||null,phase:role,durationMs:Date.now()-startedAt,outcome:"failure",errorCategory:"upload_failed"});
     }
   });
-  if(failures.length)throw new Error(`${failures.length} of ${photos.length} Quality photos failed. Successful photos remain saved; retry the failed queue item.`);
+  if(failures.length)throw new Error(`${failures.length} of ${photos.length} Quality photos failed. ${failures[0].message} Successful photos remain saved; retry the failed queue item.`);
 
   // Cleanup happens only after the whole operation and workspace reconciliation.
 }

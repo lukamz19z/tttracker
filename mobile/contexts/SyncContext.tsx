@@ -19,12 +19,14 @@ import { subscribeBackendRecovery } from "../../lib/backend-resilience";
 import {
   queueRows,
   removeQueueRecord,
+  replaceQueuePayload,
   resetQueueFailures,
   updateQueueStatus,
   type QueueRecord,
 } from "@/lib/offline/db";
 import { syncRevisionQueueRecord } from "@/lib/offline/revision-sync";
-import { syncQualityQueueRecord, cleanupQualityRecord } from "@/lib/offline/quality-sync";
+import { syncQualityQueueRecord, cleanupQualityRecord, normalizeQualityQueueRecord } from "@/lib/offline/quality-sync";
+import { processQueueItemIndependently } from "@/lib/offline/queue-item-processing";
 
 type SyncState = {
   ready: boolean;
@@ -37,6 +39,7 @@ type SyncState = {
   setMaterialPendingCount: (value: number) => void;
   registerMaterialSync: (callback: () => Promise<void>) => () => void;
   syncing: boolean;
+  syncProgress: { completed: number; total: number; current: number } | null;
   pendingCount: number;
   failedCount: number;
   lastError: string | null;
@@ -83,6 +86,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
     await setCache("sync:forced-offline", value);
   }, []);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress,setSyncProgress]=useState<{completed:number;total:number;current:number}|null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -160,22 +164,31 @@ export function SyncProvider({ children }: PropsWithChildren) {
         return qualityQueuePriority(a.kind) - qualityQueuePriority(b.kind) || a.createdAt.localeCompare(b.createdAt);
       });
       const processOne = async (record: QueueRecord) => {
-        try {
-          await updateQueueStatus(record.id, "syncing", null);
-          await processRecord(record);
-          await removeQueueRecord(record.id);
-          if (record.kind.startsWith("quality_")) await cleanupQualityRecord(record);
-        } catch (error) {
+        let actionable=record;
+        let markedSyncing=false;
+        return processQueueItemIndependently(async()=>{
+          actionable=record.kind.startsWith("quality_")?await normalizeQualityQueueRecord(record):record;
+          await updateQueueStatus(actionable.id, "syncing", null);
+          markedSyncing=true;
+          await processRecord(actionable);
+          await removeQueueRecord(actionable.id);
+          if (actionable.kind.startsWith("quality_")) await cleanupQualityRecord(actionable);
+        },async error=>{
           const message = error instanceof Error ? error.message : "Offline item could not be synced.";
+          if(markedSyncing && actionable.kind.startsWith("quality_") && JSON.stringify(actionable.payload)!==JSON.stringify(record.payload)){
+            try{await replaceQueuePayload(actionable.id,actionable.payload,{allowSyncing:true});}
+            catch(saveError){if(__DEV__)console.warn("[quality-sync] repaired queue checkpoint failed",{mutationId:record.id,error:saveError instanceof Error?saveError.message:"local queue write failed"});}
+          }
           await updateQueueStatus(record.id, classifySyncError(error), message);
           if (mountedRef.current) setLastError(safeSyncMessage(message));
-        }
+        });
       };
 
       for (let index = 0; index < ordered.length; index++) {
         const record = ordered[index];
         if (manuallyOffline()) break;
         if (!manual && !automaticRetryDue(record)) continue;
+        if(mountedRef.current)setSyncProgress({completed:index,total:ordered.length,current:index+1});
         if (record.kind === "quality_revision_evidence_upload") {
           // Only independent photo-only records are grouped. Workflow edits,
           // creates, deletes and submissions retain their established order.
@@ -187,9 +200,11 @@ export function SyncProvider({ children }: PropsWithChildren) {
             index++;
           }
           await Promise.all(batch.map(processOne));
+          if(mountedRef.current)setSyncProgress({completed:index+1,total:ordered.length,current:Math.min(index+batch.length,ordered.length)});
           continue;
         }
         await processOne(record);
+        if(mountedRef.current)setSyncProgress({completed:index+1,total:ordered.length,current:index+1});
       }
       if (!manuallyOffline()) await materialSyncRef.current?.();
     } finally {
@@ -205,6 +220,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
 
       if (mountedRef.current) {
         setSyncing(false);
+        setSyncProgress(null);
       }
     }
   }, [applyQueueState]);
@@ -292,6 +308,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
       networkOnline: online,
       forcedOffline, setForcedOffline, setMaterialPendingCount, registerMaterialSync,
       syncing,
+      syncProgress,
       pendingCount: pendingCount + materialPendingCount,
       failedCount,
       lastError,
@@ -303,6 +320,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
       recoveryVersion,
       online,
       syncing,
+      syncProgress,
       pendingCount,
       failedCount,
       lastError,

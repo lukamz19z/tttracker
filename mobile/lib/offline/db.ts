@@ -146,9 +146,12 @@ export async function removeCachePrefix(prefix:string) {
   await db.runAsync("DELETE FROM cache_entries WHERE substr(cache_key,1,?) = ?",prefix.length,prefix);
 }
 
-export async function replaceQueuePayload(id:string,payload:unknown) {
+export async function replaceQueuePayload(id:string,payload:unknown,options:{allowSyncing?:boolean}={}) {
   const db=await database();
-  await db.runAsync("UPDATE sync_queue SET payload=?,updated_at=? WHERE id=? AND status!='syncing'",JSON.stringify(payload),new Date().toISOString(),id);
+  await db.runAsync(options.allowSyncing
+    ? "UPDATE sync_queue SET payload=?,updated_at=? WHERE id=? AND status='syncing'"
+    : "UPDATE sync_queue SET payload=?,updated_at=? WHERE id=? AND status!='syncing'",
+    JSON.stringify(payload),new Date().toISOString(),id);
 }
 
 export async function cachedValuesWithPrefix<T>(prefix: string): Promise<T[]> {

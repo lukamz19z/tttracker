@@ -243,6 +243,8 @@ export type QualityRevisionDetailPayload = {
 export type LocalQualityPhoto = {
   /** uri remains the original for backward compatibility; never watermark it. */
   originalUri?: string;
+  /** JPEG repair derivative used only when a legacy source format is unsupported by the API. */
+  uploadUri?: string;
   annotatedUri?: string;
   annotationKey?: string;
   watermarkContext?: Record<string, unknown>;
@@ -250,6 +252,8 @@ export type LocalQualityPhoto = {
   watermarkPosition?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
   id: string;
   uri: string;
+  /** Legacy file URI alias retained while persisted queue payloads are normalized. */
+  localUri?: string;
   name: string;
   mimeType: string;
   capturedAt: string;
