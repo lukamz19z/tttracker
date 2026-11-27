@@ -27,6 +27,6 @@ test("mobile preview caches are project and variant scoped and photos use contai
   assert.match(api, /quality-image:\$\{projectId\}:\$\{variant\}:\$\{fileId\}/);
   const gallery = await source("mobile/components/quality/QualityEvidenceGallery.tsx");
   assert.match(gallery, /contentFit="contain"/);
-  assert.match(gallery, /downloadQualityImageVariant\(photo\.file\.project_id,photo\.file\.id,photo\.file\.file_name,"full"\)/);
+  assert.match(gallery, /resolveQualityEvidenceUri\(photo\.file\.project_id, photo\.file, "full", online\)/);
   assert.match(gallery, /Gesture\.Pinch/);
 });

@@ -40,23 +40,24 @@ const delay = (hours, overrides = {}) => ({
   ...overrides,
 });
 
-test("full-shift delay can exceed production after normal deductions without reducing production again", () => {
+test("full-shift delay is deducted after normal production deductions and clamped at zero", () => {
   const labour = [row("Worker A", 8, { lunch_minutes: 60, travel_in_minutes: 30, prestart_minutes: 30 })];
   const delays = [delay(8)];
   const totals = calculateLabourTotals(labour, delays, { enabled: false, durationMinutes: 0, workerNames: [] });
   assert.equal(totals.rows[0].total_hours, 8);
-  assert.equal(totals.rows[0].production_hours, "6.00");
+  assert.equal(totals.rows[0].production_hours, "0.00");
   assert.equal(totals.rows[0].delay_hours, "8.00");
   assert.equal(totals.rawManhours, 8);
-  assert.equal(totals.productionManhours, 6);
+  assert.equal(totals.productionManhours, 0);
   assert.equal(validateDelayHoursAgainstRawShifts(labour, delays), "");
 });
 
-test("delay equal to production and greater than production but within raw shift are accepted", () => {
+test("delay equal to or greater than productive hours is accepted and deducted", () => {
   const labour = [row("Worker A", 8, { lunch_minutes: 120 })];
   assert.equal(validateDelayHoursAgainstRawShifts(labour, [delay(6)]), "");
   assert.equal(validateDelayHoursAgainstRawShifts(labour, [delay(8)]), "");
-  assert.equal(calculateProductionHours(labour[0]), "6.00");
+  assert.equal(calculateProductionHours({ ...labour[0], delay_hours: 6 }), "0.00");
+  assert.equal(calculateProductionHours({ ...labour[0], delay_hours: 8 }), "0.00");
 });
 
 test("delay beyond raw shift is rejected and multiple delay rows accumulate per affected worker", () => {

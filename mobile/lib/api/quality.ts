@@ -20,6 +20,7 @@ import type {
   QualityDefectDetailPayload,
   QualityDefectListRow,
   QualityListPage,
+  QualityFile,
   QualityPayload,
   QualityRevision,
   QualityRevisionDetailPayload,
@@ -307,6 +308,30 @@ const revisionDetailKey = (
   revisionId: string,
 ) => `quality:revision:${projectId}:${revisionId}`;
 
+const offlinePhotoKey=(projectId:string,fileId:string)=>`quality:offline-photo:${projectId}:${fileId}`;
+
+export async function persistQualityPhotoLocalUri(projectId:string,file:QualityFile,uri:string) {
+  if(!offlineFileExists(uri) || !uri.startsWith(getOfflineDirectoryUri()))return;
+  await setCache(offlinePhotoKey(projectId,file.id),uri);
+  if(file.revision_id){
+    const cached=await getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId,file.revision_id));
+    if(cached?.value){
+      cached.value.files=cached.value.files.map(row=>row.id===file.id?{...row,local_uri:uri}:row);
+      await setCache(revisionDetailKey(projectId,file.revision_id),cached.value);
+    }
+  }
+}
+
+async function hydrateQualityPhotoLocalUris(projectId:string,files:QualityFile[]) {
+  return Promise.all(files.map(async file=>{
+    const scoped=(await getCache<string>(offlinePhotoKey(projectId,file.id)))?.value;
+    const legacy=(await getCache<string>(`quality:preview:${file.id}`))?.value;
+    const uri=[scoped,legacy].find(candidate=>candidate && offlineFileExists(candidate) && candidate.startsWith(getOfflineDirectoryUri()));
+    if(uri && uri!==scoped)await setCache(offlinePhotoKey(projectId,file.id),uri);
+    return {...file,local_uri:uri||null};
+  }));
+}
+
 export async function refreshQualityRevisionDetail(
   projectId: string,
   revisionId: string,
@@ -320,7 +345,7 @@ export async function refreshQualityRevisionDetail(
 
   if(await revisionDeletion(projectId,revisionId,payload.revision.mobile_client_mutation_id))throw new Error("This Rectification is deleted or pending deletion.");
 
-  payload.files=await withoutDeletedPhotos(payload.files);
+  payload.files=await hydrateQualityPhotoLocalUris(projectId,await withoutDeletedPhotos(payload.files));
   await setCache(
     revisionDetailKey(projectId, revisionId),
     payload,
@@ -335,7 +360,10 @@ export async function cachedQualityRevisionDetail(
 ) {
   if((await revisionDeletion(projectId,revisionId))?.state==="deleted")return null;
   const cached=await getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId,revisionId));
-  if(cached)cached.value.files=await withoutDeletedPhotos(cached.value.files);
+  if(cached){
+    cached.value.files=await hydrateQualityPhotoLocalUris(projectId,await withoutDeletedPhotos(cached.value.files));
+    await setCache(revisionDetailKey(projectId,revisionId),cached.value);
+  }
   return cached;
 }
 
@@ -634,6 +662,33 @@ export async function downloadQualityFile(
 }
 
 export type QualityImageVariant = "thumbnail" | "preview" | "full";
+function persistentPhotoUri(uri:string|null|undefined) {
+  return Boolean(uri && offlineFileExists(uri) && uri.startsWith(getOfflineDirectoryUri()));
+}
+
+/** Resolve revision evidence from durable storage first; never make an offline request. */
+export async function resolveQualityEvidenceUri(projectId:string,file:QualityFile,variant:QualityImageVariant,online:boolean) {
+  const requestedKey=`quality-image:${projectId}:${variant}:${file.id}`;
+  const offlineKey=offlinePhotoKey(projectId,file.id);
+  const localCandidates=variant==="full"
+    ? [file.local_uri,(await getCache<string>(offlineKey))?.value,(await getCache<string>(requestedKey))?.value,(await getCache<string>(`quality:file:${file.id}`))?.value,(await getCache<string>(`quality:preview:${file.id}`))?.value]
+    : [file.local_uri,(await getCache<string>(offlineKey))?.value,(await getCache<string>(requestedKey))?.value,(await getCache<string>(`quality:preview:${file.id}`))?.value];
+  for(const candidate of localCandidates){
+    if(!persistentPhotoUri(candidate))continue;
+    await persistQualityPhotoLocalUri(projectId,file,candidate!);
+    await setCache(requestedKey,candidate);
+    return candidate!;
+  }
+
+  // The old variant cache is under Paths.cache and may disappear after restart;
+  // it is deliberately not used as proof that an item is available offline.
+  if(!online || manuallyOffline())return null;
+  const uri=await downloadQualityFile(file.id,file.file_name,variant!=="full",true);
+  await persistQualityPhotoLocalUri(projectId,file,uri);
+  await setCache(requestedKey,uri);
+  return uri;
+}
+
 export async function cachedQualityImageVariant(projectId: string,fileId: string,variant: QualityImageVariant) {
   const cached=(await getCache<string>(`quality-image:${projectId}:${variant}:${fileId}`))?.value;
   return cached&&new File(cached).exists?cached:null;

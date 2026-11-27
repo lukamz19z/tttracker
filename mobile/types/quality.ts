@@ -155,6 +155,8 @@ export type QualityRevisionItem = {
 };
 
 export type QualityFile = {
+  /** Project-scoped persistent device path, hydrated from the offline photo cache. */
+  local_uri?: string | null;
   deletion_pending?: boolean;
   is_outdated?: boolean;
   id: string;

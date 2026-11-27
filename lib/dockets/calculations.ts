@@ -198,10 +198,11 @@ export function calculateProductionHours(
   const travelIn = toNumber(row.travel_in_minutes) / 60;
   const travelOut = toNumber(row.travel_out_minutes) / 60;
   const mobilisation = minutesToHours(row.mobilisation_hours);
+  const delay = toNumber(row.delay_hours);
 
   return Math.max(
     0,
-    raw - prestart - lunch - travelIn - travelOut - mobilisation,
+    raw - prestart - lunch - travelIn - travelOut - mobilisation - delay,
   ).toFixed(2);
 }
 
@@ -350,10 +351,12 @@ export function calculateLabourRows(
   mobilisation: MobilisationCalculation,
 ): LabourCalculationRow[] {
   return labourRows.map((row) => {
-    const appliedDelayHours = delayHoursForWorker(
-      row.worker_name,
-      delays,
-    );
+    // Delay event rows are authoritative when present. Older dockets may only
+    // have the already-attributed labour.delay_hours value, so retain that as
+    // a legacy fallback instead of erasing it or counting both sources.
+    const appliedDelayHours = delays.length
+      ? delayHoursForWorker(row.worker_name, delays)
+      : toNumber(row.delay_hours);
 
     const mobilisationMinutes = mobilisationAppliesToWorker(
       row.worker_name,
