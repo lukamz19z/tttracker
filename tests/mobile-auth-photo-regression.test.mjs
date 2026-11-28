@@ -114,7 +114,7 @@ function loadAuthProvider({ getSession, cachedProfile = null, queriesFail = fals
     if (name === "react-native") return { AppState: { addEventListener: () => ({ remove() {} }) } };
     if (name === "@react-native-async-storage/async-storage") return storage;
     if (name === "@/lib/supabase") return { supabase };
-    if (name === "@/lib/api/client") return { ApiRequestError: class ApiRequestError extends Error { constructor(message, status) { super(message); this.status = status; } }, setApiSession() {}, apiJson: async () => ({ persisted: true, project: { id: "project-1", name: "Project", projectNumber: "P-1", status: "Active" } }) };
+    if (name === "@/lib/api/client") return { ApiRequestError: class ApiRequestError extends Error { constructor(message, status) { super(message); this.status = status; } }, setApiSession() {}, setApiProjectContext() {}, apiJson: async () => ({ persisted: true, project: { id: "project-1", name: "Project", projectNumber: "P-1", status: "Active" } }) };
     if (name === "@/lib/project-context") return {
       resolveInitialProjectId: (projects, localId, serverId) => projects.find((row) => row.id === localId)?.id ?? projects.find((row) => row.id === serverId)?.id ?? projects.find((row) => row.status?.toLowerCase() === "active")?.id ?? projects[0]?.id ?? null,
       isCurrentProjectGeneration: (response, current) => response === current,
@@ -126,6 +126,7 @@ function loadAuthProvider({ getSession, cachedProfile = null, queriesFail = fals
         return { employee: { id: "emp-1", fullName: "Field User", position: null, crewId: null, crewNumber: null, crewName: null, currentProjectId: "project-1" }, projects: [{ id: "project-1", name: "Project", projectNumber: "P-1", status: "Active" }] };
       },
     };
+    if (name === "@/lib/perf-trace") return { logMobilePerf() {}, logMobileStartupStage() {} };
     if (name.endsWith("/backend-resilience")) return { isTransientBackendFailure: (error) => /network|fetch/i.test(error?.message || "") };
     throw new Error(`Unexpected AuthContext dependency: ${name}`);
   }, exports);
@@ -191,6 +192,7 @@ test("native AppState refresh listener is single and transition-deduplicated", (
     if (name === "@react-native-async-storage/async-storage") return { default: {} };
     if (name === "react-native") return { AppState: appState, Platform: { OS: "ios" } };
     if (name === "@supabase/supabase-js") return { createClient: () => ({ auth: { startAutoRefresh() { starts++; }, stopAutoRefresh() { stops++; } } }) };
+    if (name === "@/lib/perf-trace") return { tracedMobileFetch: (_fetch, input, init) => globalThis.fetch(input, init) };
     if (name.endsWith("/backend-resilience")) return { resilientFetch: (...args) => globalThis.fetch(...args) };
     throw new Error(`Unexpected Supabase dependency: ${name}`);
   }, exports);
@@ -217,13 +219,13 @@ test("Materials consumes profile from AuthContext and does not make its own auth
 test("Quality photo viewers use responsive insets, tappable controls and a shared Before/After viewer", () => {
   const gallery = fs.readFileSync("mobile/components/quality/QualityEvidenceGallery.tsx", "utf8");
   assert.match(gallery, /useSafeAreaInsets\(\)/);
-  assert.match(gallery, /paddingTop:insets\.top\+12/);
-  assert.match(gallery, /paddingLeft:insets\.left\+12/);
-  assert.match(gallery, /paddingRight:insets\.right\+12/);
-  assert.match(gallery, /width:52,height:52/);
-  assert.match(gallery, /zIndex:21,elevation:21/);
+  assert.match(gallery, /paddingTop:\s*insets\.top\s*\+\s*12/);
+  assert.match(gallery, /paddingLeft:\s*insets\.left\s*\+\s*12/);
+  assert.match(gallery, /paddingRight:\s*insets\.right\s*\+\s*12/);
+  assert.match(gallery, /width:\s*52,\s*height:\s*52/);
+  assert.match(gallery, /zIndex:\s*21,\s*elevation:\s*21/);
   assert.match(gallery, /pointerEvents="auto"/);
   assert.match(fs.readFileSync("mobile/components/quality/QualityPhotoPicker.tsx", "utf8"), /<QualitySwipeViewer/);
   assert.match(gallery, /<QualitySwipeViewer/);
-  assert.match(gallery, /label==="After"\?"No after photos yet"/);
+  assert.match(gallery, /group\.label\s*===\s*"After"\s*\?\s*"No after photos yet"/);
 });

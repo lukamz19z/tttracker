@@ -15,7 +15,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { clearMobileBootstrapCache, getMobileBootstrap } from "@/lib/api/mobile-bootstrap";
-import { logMobilePerf } from "@/lib/perf-trace";
+import { logMobilePerf, logMobileStartupStage } from "@/lib/perf-trace";
 import { isCurrentProjectGeneration, resolveInitialProjectId } from "@/lib/project-context";
 import { isTransientBackendFailure } from "../../lib/backend-resilience";
 
@@ -516,6 +516,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setSession(data.session);
         setStatus(data.session ? "signed_in" : "signed_out");
         setLoading(false);
+        logMobileStartupStage("session-restored", { signedIn: Boolean(data.session) });
 
         if (data.session) {
           await hydrateThenRefresh(data.session);

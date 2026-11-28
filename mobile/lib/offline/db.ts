@@ -23,6 +23,8 @@ async function database() {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS sync_queue_created_at_idx
+      ON sync_queue(created_at, id);
   `);
       return db;
     }).catch(error=>{databasePromise=null;throw error;});

@@ -4,7 +4,7 @@ import { getTowerProgress } from "@/lib/api/tower-progress";
 import { towerWeightTonnes } from "@/lib/dockets/productivity";
 import type { ResolvedMobileTowerProgress } from "@/types/daily-dockets";
 import { Ionicons } from "@expo/vector-icons";
-import { router, type Href } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -23,6 +23,7 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { useAccess } from "@/lib/access";
 import { supabase } from "@/lib/supabase";
+import { recordRecentTower } from "@/lib/recent-towers";
 
 type Tower = {
   id: string;
@@ -254,6 +255,7 @@ async function safeSelect<T>(
 
 export default function TowerProgressScreen() {
   const { profile, currentProjectId } = useAuth();
+  const routeParams = useLocalSearchParams<{ towerId?: string }>();
   const { can } = useAccess();
 
   const canOpenDockets = can("mobile.daily_dockets");
@@ -286,6 +288,7 @@ export default function TowerProgressScreen() {
   const [selectedTowerState, setSelectedTower] =
     useState<Tower | null>(null);
   const selectedTowerIdRef = useRef<string | null>(null);
+  const openedRouteTowerRef = useRef<string | null>(null);
   const [overviewLoading, setOverviewLoading] =
     useState(false);
 
@@ -509,9 +512,8 @@ export default function TowerProgressScreen() {
     );
   }
 
-  async function openTowerOverview(
-    tower: Tower,
-  ) {
+  const openTowerOverview = useCallback(async (tower: Tower) => {
+    if (profile?.userId) void recordRecentTower(profile.userId, projectId, { id: tower.id, label: getTowerLabel(tower) });
     setSelectedTower(tower);
     selectedTowerIdRef.current = tower.id;
     setOverviewVisible(true);
@@ -542,7 +544,18 @@ export default function TowerProgressScreen() {
     setTowerDockets(sortedDockets);
     setDefects(defectRows);
     setOverviewLoading(false);
-  }
+  }, [docketsByTower, profile, projectId]);
+
+  useEffect(() => {
+    const routeTowerId = typeof routeParams.towerId === "string" ? routeParams.towerId : "";
+    const identity = routeTowerId ? `${projectId}:${routeTowerId}` : "";
+    if (!identity || !projectDataIsCurrent || openedRouteTowerRef.current === identity) return;
+    const tower = towers.find(row => row.id === routeTowerId);
+    if (!tower) return;
+    openedRouteTowerRef.current = identity;
+    const frame = requestAnimationFrame(() => { void openTowerOverview(tower); });
+    return () => cancelAnimationFrame(frame);
+  }, [openTowerOverview, projectDataIsCurrent, projectId, routeParams.towerId, towers]);
 
   const overviewStats = useMemo(() => {
     const resolved = selectedTower ? resolvedProgress[selectedTower.id] : undefined;

@@ -55,6 +55,8 @@ import {
   toNumber,
 } from "@/lib/dockets/calculations";
 import { supabase } from "@/lib/supabase";
+import { useSync } from "@/contexts/SyncContext";
+import { listLocalDailyDocketDrafts, removeLocalDailyDocketDraft, saveLocalDailyDocketDraft, type LocalDailyDocketDraft } from "@/lib/dockets/local-draft-store";
 import type {
   DailyDocketDraft,
   DailyDocketEditorPayload,
@@ -324,6 +326,7 @@ export default function DailyDocketScreen() {
   const routeSource = clean(firstParam(routeParams.source));
 
   const { profile, session, status: authStatus, currentProjectId } = useAuth();
+  const { effectiveOnline } = useSync();
   const { loading: accessLoading, can: canAccess } = useAccess();
   const userProfile = profile;
 
@@ -333,6 +336,7 @@ export default function DailyDocketScreen() {
 
   const [towers, setTowers] = useState<TowerRow[]>([]);
   const [dockets, setDockets] = useState<DocketListRow[]>([]);
+  const [localDrafts, setLocalDrafts] = useState<LocalDailyDocketDraft[]>([]);
   const [selectedTowerId, setSelectedTowerId] = useState(
     routeTowerId,
   );
@@ -370,6 +374,7 @@ export default function DailyDocketScreen() {
   const [editorPayload, setEditorPayload] =
     useState<DailyDocketEditorPayload | null>(null);
   const [draft, setDraft] = useState<DailyDocketDraft | null>(null);
+  const localDraftSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRef = useRef<DailyDocketDraft | null>(null);
   const editorPayloadRef = useRef<DailyDocketEditorPayload | null>(null);
   const editorHydrationCache = useRef(new Map<string, DailyDocketEditorPayload>());
@@ -383,6 +388,13 @@ export default function DailyDocketScreen() {
   const previousSnapshotCache = useRef(new Map<string, CopyPreviousResponse>());
   const listGeneration = useRef(0);
   const listRequest = useRef<{ projectId: string; promise: Promise<void> } | null>(null);
+
+  const currentUserId = clean(userProfile?.userId) || clean(session?.user.id);
+  const refreshLocalDrafts = useCallback(async () => {
+    if (!currentUserId || !projectId) { setLocalDrafts([]); return; }
+    setLocalDrafts(await listLocalDailyDocketDrafts(currentUserId, projectId));
+  }, [currentUserId, projectId]);
+  useEffect(() => { void refreshLocalDrafts(); }, [refreshLocalDrafts]);
 
   const loadList = useCallback(
     async (silent = false) => {
@@ -716,7 +728,15 @@ export default function DailyDocketScreen() {
     }
     draftRef.current = next;
     setDraft(next);
-  }, []);
+    if (currentUserId && projectId && next.mode !== "view") {
+      if (localDraftSaveTimer.current) clearTimeout(localDraftSaveTimer.current);
+      localDraftSaveTimer.current = setTimeout(() => {
+        void saveLocalDailyDocketDraft(currentUserId, projectId, next)
+          .then(refreshLocalDrafts)
+          .catch((error) => { if (__DEV__) console.warn("[daily-docket] local draft persistence failed", error instanceof Error ? error.name : "unknown"); });
+      }, 350);
+    }
+  }, [currentUserId, projectId, refreshLocalDrafts]);
 
   useEffect(() => {
     if (
@@ -876,6 +896,24 @@ export default function DailyDocketScreen() {
     }
   };
 
+  const continueLocalDraft = async (item: LocalDailyDocketDraft) => {
+    const tower = towers.find((candidate) => candidate.id === item.draft.towerId);
+    if (!tower) {
+      Alert.alert("Tower unavailable offline", "Refresh the project tower list while online, then continue this saved draft.");
+      return;
+    }
+    await openEditor({ towerId: tower.id, mode: "create" });
+    const payload = editorPayloadRef.current;
+    if (!payload) return;
+    const resumed = { ...item.draft, mode: "create" as const };
+    editorEditedFields.current = new Set(Object.keys(resumed) as (keyof DailyDocketDraft)[]);
+    draftRef.current = resumed;
+    editorPayloadRef.current = { ...payload, draft: resumed };
+    setDraft(resumed);
+    setEditorPayload({ ...payload, draft: resumed });
+    setSelectedTowerId(resumed.towerId);
+  };
+
   const saveDraft = async (showAlert = true) => {
     if (!draft || !editorPayload || saving) return null;
 
@@ -885,9 +923,32 @@ export default function DailyDocketScreen() {
       return null;
     }
 
+    if (localDraftSaveTimer.current) clearTimeout(localDraftSaveTimer.current);
     setSaving(true);
 
     try {
+      if (!effectiveOnline) {
+        if (draft.mode !== "create") {
+          throw new Error("Existing Daily Dockets can’t be edited offline yet. Your current changes remain on this device while you reconnect.");
+        }
+        if (!currentUserId || !projectId) throw new Error("A signed-in user and selected project are required to save an offline draft.");
+        await saveLocalDailyDocketDraft(currentUserId, projectId, {
+          ...draft,
+          bcRepName: clean(draft.bcRepName) || editorPayload.identity.name,
+          bcRepEmail: clean(draft.bcRepEmail) || editorPayload.identity.email,
+          bcRepUserId: clean(draft.bcRepUserId) || editorPayload.identity.userId,
+        });
+        await refreshLocalDrafts();
+        editorOpenGeneration.current += 1;
+        setEditorSupplementaryLoading(false);
+        editorPayloadRef.current = null;
+        draftRef.current = null;
+        setEditorPayload(null);
+        setDraft(null);
+        setStep("setup");
+        if (showAlert) Alert.alert("Draft saved on this device", "This Daily Docket is saved locally and has not been submitted. It will remain available to continue when you return.");
+        return draft.docketId;
+      }
       const result = await saveDailyDocket({
         ...draft,
         bcRepName:
@@ -897,6 +958,10 @@ export default function DailyDocketScreen() {
         bcRepUserId:
           clean(draft.bcRepUserId) || editorPayload.identity.userId,
       });
+      if (currentUserId && projectId && draft.docketId) {
+        await removeLocalDailyDocketDraft(currentUserId, projectId, draft.docketId);
+        await refreshLocalDrafts();
+      }
 
       // Saving a draft is treated as completing the current docket action.
       // Refresh the register and close the editor instead of immediately
@@ -947,6 +1012,7 @@ export default function DailyDocketScreen() {
             void (async () => {
               if (submissionInFlight.current) return;
               submissionInFlight.current = true;
+              if (localDraftSaveTimer.current) clearTimeout(localDraftSaveTimer.current);
               setSubmitting(true);
 
               try {
@@ -1020,6 +1086,10 @@ export default function DailyDocketScreen() {
                   reconciledSubmission = await submitDailyDocketForBc(docketId).catch(reconcile);
                 }
                 const submitted = reconciledSubmission;
+                if (currentUserId && projectId) {
+                  await removeLocalDailyDocketDraft(currentUserId, projectId, docketId);
+                  await refreshLocalDrafts();
+                }
                 if (submissionUncertainDocketId.current === docketId) {
                   submissionUncertainDocketId.current = null;
                 }
@@ -1326,6 +1396,21 @@ export default function DailyDocketScreen() {
               keyboardShouldPersistTaps="handled"
               ListHeaderComponent={
                 <View style={styles.listHeader}>
+                  {localDrafts.length ? (
+                    <View style={{ marginBottom: 14, gap: 8 }}>
+                      <Text style={styles.towerLabel}>Saved on this device · Not submitted</Text>
+                      {localDrafts.map((item) => {
+                        const tower = towers.find((candidate) => candidate.id === item.draft.towerId);
+                        return (
+                          <Pressable key={item.draft.docketId} onPress={() => void continueLocalDraft(item)} style={styles.docketCard}>
+                            <Text style={styles.docketDate}>{prettyDate(item.draft.docketDate)}</Text>
+                            <Text style={styles.docketMeta}>{tower ? towerName(tower) : "Saved tower"} · Draft saved locally</Text>
+                            <Text style={[styles.secondaryActionText, { marginTop: 8 }]}>Continue draft</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
                   <Pressable
                     onPress={() => setTowerPickerOpen(true)}
                     style={styles.towerSelector}

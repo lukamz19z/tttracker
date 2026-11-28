@@ -46,6 +46,7 @@ import { AppFooter } from "@/components/common/AppFooter";
 import { SyncStatus, OfflineModeButton } from "@/components/sync/SyncStatus";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAccess, type DynamicNavigationItem } from "@/lib/access";
+import { getMobileNotificationSummary, invalidateMobileNotificationSummary } from "@/lib/notification-summary";
 import { supabase } from "@/lib/supabase";
 
 const ICONS: Record<string, LucideIcon> = {
@@ -99,23 +100,13 @@ function NotificationBadgeProvider({ children }: PropsWithChildren) {
       return;
     }
 
-    const { count: unreadCount, error } = await supabase
-      .from("user_notifications")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .is("read_at", null)
-      .is("archived_at", null);
-
-    if (error) {
-      console.warn(
-        "Unable to load unread notification count:",
-        error.message,
-      );
-      return;
+    try {
+      const summary = await getMobileNotificationSummary(userId);
+      setCountSnapshot({ userId, count: summary.unreadCount });
+      lastLoadedRef.current = Date.now();
+    } catch (error) {
+      console.warn("Unable to load unread notification count:", error instanceof Error ? error.message : "request failed");
     }
-
-    setCountSnapshot({ userId, count: unreadCount ?? 0 });
-    lastLoadedRef.current = Date.now();
   }, [userId]);
 
   const refresh = useCallback((): Promise<void> => {
@@ -148,6 +139,8 @@ function NotificationBadgeProvider({ children }: PropsWithChildren) {
           filter: `user_id=eq.${userId}`,
         },
         () => {
+          invalidateMobileNotificationSummary(userId);
+          lastLoadedRef.current = 0;
           void refresh();
         },
       )
@@ -432,6 +425,8 @@ export default function DrawerLayout() {
       <Drawer.Screen name="assets" options={{ headerTitle: () => <DynamicTitle code="assets" fallback="Assets" /> }} />
       <Drawer.Screen name="fleet-jobs" options={{ headerTitle: () => <DynamicTitle code="fleet-jobs" fallback="Fleet Jobs" /> }} />
       <Drawer.Screen name="profile" options={{ headerTitle: () => <DynamicTitle code="profile" fallback="My Profile" /> }} />
+      <Drawer.Screen name="sync-centre" options={{ title: "Sync Centre", drawerItemStyle: { display: "none" } }} />
+      <Drawer.Screen name="offline-preparation" options={{ title: "Prepare Project for Offline Use", drawerItemStyle: { display: "none" } }} />
       </Drawer>
     </NotificationBadgeProvider>
   );

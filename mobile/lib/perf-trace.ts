@@ -2,6 +2,8 @@ import { createClientId } from "@/lib/client-id";
 
 type PerfContext = { projectId: string | null; generation: number };
 let context: PerfContext = { projectId: null, generation: 0 };
+const mobileJsStartedAt = Date.now();
+const startupStages = new Set<string>();
 
 export function setMobilePerfContext(projectId: string | null, generation: number) {
   context = { projectId, generation };
@@ -73,6 +75,18 @@ function moduleForResource(resource: string) {
 export function logMobilePerf(stage: string, fields: Record<string, unknown>) {
   if (!mobilePerfEnabled()) return;
   console.info("[mobile-perf]", { stage, ...fields });
+}
+
+/** One-time launch checkpoints for measuring cached auth/navigation readiness. */
+export function logMobileStartupStage(stage: string, fields: Record<string, unknown> = {}) {
+  if (!mobilePerfEnabled() || startupStages.has(stage)) return;
+  startupStages.add(stage);
+  logMobilePerf("startup-stage", {
+    module: "startup",
+    operation: stage,
+    elapsedSinceJsStartMs: Date.now() - mobileJsStartedAt,
+    ...fields,
+  });
 }
 
 export function tracedMobileFetch(fetchImpl: typeof fetch, input: RequestInfo | URL, init?: RequestInit) {

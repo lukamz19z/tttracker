@@ -289,6 +289,7 @@ export function MaterialLiveSearch({
   const searchIdentity = [projectId, effectiveKind, towerId || "all-towers", effectiveMemberField, normalizedQuery.toLowerCase()].join("|");
   const [serverSearch, setServerSearch] = useState<{ identity: string; payload: MaterialSearchPayload } | null>(null);
   const [searchState, setSearchState] = useState<{ identity: string; loading: boolean; error: string | null }>({ identity: "", loading: false, error: null });
+  const [retryToken, setRetryToken] = useState(0);
   const requestGeneration = useRef(0);
   const loadMoreInFlight = useRef(false);
   const activeIdentity = useRef(searchIdentity);
@@ -341,14 +342,17 @@ export function MaterialLiveSearch({
       active = false;
       clearTimeout(timer);
     };
-  }, [projectId, normalizedQuery, effectiveKind, effectiveMemberField, towerId, online, limit, searchIdentity]);
+  }, [projectId, normalizedQuery, effectiveKind, effectiveMemberField, towerId, online, limit, searchIdentity, retryToken]);
 
   const currentPayload = serverSearch?.identity === searchIdentity ? serverSearch.payload : null;
-  const results = online
-    ? currentPayload?.results ?? []
-    : currentPayload?.results ?? localMatches;
-  const searching = searchState.identity === searchIdentity && searchState.loading;
   const searchError = searchState.identity === searchIdentity ? searchState.error : null;
+  // Keep search responsive while the network request is in flight. These
+  // project-scoped cached matches are explicitly identified as provisional;
+  // the server response replaces them as soon as it arrives.
+  const showingSavedMatches = online && !currentPayload && localMatches.length > 0;
+  const cachedAfterFailure = online && Boolean(searchError) && !currentPayload && localMatches.length > 0;
+  const results = currentPayload?.results ?? localMatches;
+  const searching = searchState.identity === searchIdentity && searchState.loading;
 
   const loadMore = async () => {
     const offset = currentPayload?.nextOffset;
@@ -452,7 +456,8 @@ export function MaterialLiveSearch({
 
       {message ? <Text style={styles.message}>{message}</Text> : null}
 
-      {searchError ? <Text style={styles.message}>{searchError}{currentPayload ? " Showing cached results." : ""}</Text> : null}
+      {searchError ? <View style={styles.searchFailure}><Text style={styles.message}>{cachedAfterFailure ? "Showing saved results — live search unavailable." : searchError}{currentPayload ? " Showing saved results." : ""}</Text><Pressable accessibilityRole="button" onPress={() => setRetryToken(value => value + 1)} style={styles.retrySearch}><Text style={styles.retrySearchText}>Retry</Text></Pressable></View> : null}
+      {showingSavedMatches && !searchError ? <Text style={styles.hint}>Showing saved results while checking the latest register.</Text> : null}
 
       {!searching && !searchError && query.trim().length >= 2 && results.length === 0 ? (
         <Text style={styles.empty}>No matches for the selected filters.</Text>
@@ -559,6 +564,9 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
   },
+  searchFailure: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  retrySearch: { minHeight: 40, minWidth: 64, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderRadius: 10, backgroundColor: "#eff6ff" },
+  retrySearchText: { color: "#1d4ed8", fontSize: 12, fontWeight: "900" },
   empty: {
     color: "#64748b",
     textAlign: "center",

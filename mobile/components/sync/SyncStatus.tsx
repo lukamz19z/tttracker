@@ -1,6 +1,7 @@
 import { Circle, CloudOff, RefreshCw, TriangleAlert } from "lucide-react-native";
 import { useCallback, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useRouter } from "expo-router";
 
 import { useSync } from "@/contexts/SyncContext";
 import { queueRows, retryQueueRecords } from "@/lib/offline/db";
@@ -50,6 +51,7 @@ async function pendingQualityPhotos(): Promise<PendingPhotoRow[]> {
 }
 
 export function SyncStatus({ compact = false }: { compact?: boolean }) {
+  const router = useRouter();
   const { forcedOffline, networkOnline, lastError, online, syncing, pendingCount, failedCount, syncProgress, syncNow } = useSync();
   const [showPending, setShowPending] = useState(false);
   const [photoRows, setPhotoRows] = useState<PendingPhotoRow[]>([]);
@@ -76,7 +78,7 @@ export function SyncStatus({ compact = false }: { compact?: boolean }) {
 
   const Icon = !online ? CloudOff : failedCount > 0 ? TriangleAlert : syncing ? RefreshCw : Circle;
   return <View style={[styles.outer, compact && styles.outerCompact]}>
-    <Pressable onPress={() => void syncNow()} style={[styles.wrap, compact && styles.compact]}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Open Sync Centre" onPress={() => router.push("/(drawer)/sync-centre")} style={[styles.wrap, compact && styles.compact]}>
       <Icon size={compact ? 13 : 15} color={failedCount > 0 || !online ? "#b45309" : "#15803d"} />
       <Text style={[styles.text, compact && styles.compactText, !online && styles.offline, failedCount > 0 && styles.warning]}>
         {label}{lastError ? ` · ${lastError} · Tap to retry` : ""}

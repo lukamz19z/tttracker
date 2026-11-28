@@ -6,15 +6,18 @@ import "react-native-url-polyfill/auto";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { enableFreeze } from "react-native-screens";
+import { useEffect } from "react";
 
 import { AuthProvider } from "@/contexts/AuthContext";
 import { PushProvider } from "@/contexts/PushContext";
 import { SyncProvider } from "@/contexts/SyncContext";
 import { AccessProvider } from "@/lib/access";
+import { logMobileStartupStage } from "@/lib/perf-trace";
 
 enableFreeze(true);
 
 export default function RootLayout() {
+  useEffect(() => { logMobileStartupStage("root-layout-mounted"); }, []);
   return (
     <SafeAreaProvider><AuthProvider>
       <SyncProvider>
@@ -34,6 +37,8 @@ export default function RootLayout() {
               <Stack.Screen name="revisions" />
               <Stack.Screen name="defects" />
               <Stack.Screen name="project" />
+              <Stack.Screen name="(drawer)/sync-centre" />
+              <Stack.Screen name="(drawer)/offline-preparation" />
             </Stack>
           </PushProvider>
         </AccessProvider>

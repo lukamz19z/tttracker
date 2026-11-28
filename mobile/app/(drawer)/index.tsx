@@ -13,6 +13,11 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock3,
+  ClipboardList,
+  Boxes,
+  ShieldCheck,
+  Truck,
+  Gauge,
   GraduationCap,
   PackageCheck,
   RadioTower,
@@ -20,6 +25,7 @@ import {
 } from "lucide-react-native";
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -36,35 +42,20 @@ import {
 } from "react-native";
 
 import { ProjectSelector } from "@/components/ProjectSelector";
+import { SyncStatus } from "@/components/sync/SyncStatus";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAccess } from "@/lib/access";
 import { apiJson } from "@/lib/api/client";
 import { getMyTraining } from "@/lib/api/training";
-import { logMobilePerf } from "@/lib/perf-trace";
+import { logMobilePerf, logMobileStartupStage } from "@/lib/perf-trace";
+import { getMobileNotificationSummary, invalidateMobileNotificationSummary, type MobileNotificationSummary } from "@/lib/notification-summary";
+import { readRecentTowers, type RecentTower } from "@/lib/recent-towers";
 import { supabase } from "@/lib/supabase";
 import type { TrainingRecord } from "@/types/training";
 
 type Tone = "green" | "amber" | "red" | "blue" | "slate";
 
-type UserNotification = {
-  id: string;
-  event_type: string;
-  title: string;
-  message: string;
-  severity: "info" | "success" | "warning" | "critical" | string;
-  read_at: string | null;
-  archived_at: string | null;
-  action_route: string | null;
-  action_params: Record<string, unknown> | null;
-  created_at: string;
-};
-
-type NotificationSummary = {
-  unreadCount: number;
-  criticalCount: number;
-  warningCount: number;
-  recent: UserNotification[];
-};
+type NotificationSummary = MobileNotificationSummary;
 
 type VehicleAsset = {
   id: string;
@@ -376,6 +367,8 @@ export default function HomeScreen() {
   const canUseTraining = can("mobile.training");
   const canUseVehiclePrestarts = can("mobile.vehicle_prestarts");
   const canUseNotifications = can("mobile.notifications");
+  const canUseMaterials = can("mobile.materials");
+  const canUseRevisions = can("mobile.revisions");
 
   const canSeeProjectSnapshot = canUseProjects || canUseTowerProgress;
   const canSeeMyDay = canUseTraining || canUseVehiclePrestarts;
@@ -384,6 +377,7 @@ export default function HomeScreen() {
     useState<NotificationSummary>(EMPTY_NOTIFICATIONS);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [recentTowers, setRecentTowers] = useState<RecentTower[]>([]);
 
   const [personal, setPersonal] = useState<PersonalDashboard>(EMPTY_PERSONAL);
   const [personalLoading, setPersonalLoading] = useState(false);
@@ -405,6 +399,13 @@ export default function HomeScreen() {
   const loadedDashboardProjectId = useRef<string | null>(null);
   const projectDashboardFetchedAt = useRef(0);
   const notificationLoadActive = useRef(false);
+  const startupContextLogged = useRef(false);
+
+  useEffect(() => {
+    if (loading || !session || !profile || startupContextLogged.current) return;
+    startupContextLogged.current = true;
+    logMobileStartupStage("home-context-ready", { hasProject: Boolean(currentProjectId), profileRefreshing: profileLoading });
+  }, [currentProjectId, loading, profile, profileLoading, session]);
 
   const selectedProject =
     profile?.availableProjects.find(
@@ -465,35 +466,12 @@ export default function HomeScreen() {
     }
     if (!force && Date.now() - notificationsLoadedAt.current < HOME_CARD_FRESH_MS) return;
 
+    if (force) invalidateMobileNotificationSummary(session.user.id);
     setNotificationsLoading(true);
     setNotificationsError(null);
 
     try {
-      const { data, error } = await supabase
-        .from("user_notifications")
-        .select(
-          "id,event_type,title,message,severity,read_at,archived_at,action_route,action_params,created_at",
-        )
-        .eq("user_id", session.user.id)
-        .is("archived_at", null)
-        .order("created_at", { ascending: false })
-        .limit(20);
-
-      if (error) throw error;
-
-      const rows = (data ?? []) as UserNotification[];
-      const unreadRows = rows.filter((row) => !row.read_at);
-
-      setNotifications({
-        unreadCount: unreadRows.length,
-        criticalCount: unreadRows.filter(
-          (row) => row.severity === "critical",
-        ).length,
-        warningCount: unreadRows.filter(
-          (row) => row.severity === "warning",
-        ).length,
-        recent: rows.slice(0, 2),
-      });
+      setNotifications(await getMobileNotificationSummary(session.user.id, force));
       notificationsLoadedAt.current = Date.now();
     } catch (error) {
       setNotificationsError(
@@ -506,6 +484,12 @@ export default function HomeScreen() {
       notificationLoadActive.current = false;
     }
   }, [canUseNotifications, session?.user.id]);
+
+  useEffect(() => {
+    let active = true;
+    void readRecentTowers(profile?.userId ?? "", currentProjectId ?? "").then(rows => { if (active) setRecentTowers(rows); });
+    return () => { active = false; };
+  }, [currentProjectId, profile?.userId]);
 
   const loadPersonalDashboard = useCallback(async (force = false) => {
     if (personalLoadActive.current) return;
@@ -668,7 +652,8 @@ export default function HomeScreen() {
       void loadPersonalDashboard();
       void loadProjectDashboard();
       void loadNotifications();
-    }, [loadNotifications, loadPersonalDashboard, loadProjectDashboard]),
+      void readRecentTowers(profile?.userId ?? "", currentProjectId ?? "").then(setRecentTowers);
+    }, [currentProjectId, loadNotifications, loadPersonalDashboard, loadProjectDashboard, profile?.userId]),
   );
 
   if (!loading && !session) {
@@ -720,13 +705,35 @@ export default function HomeScreen() {
         }
       >
         <View style={styles.welcomeBlock}>
-          <Text style={styles.eyebrow}>TTTRACKER</Text>
-          <Text style={styles.heading}>Welcome, {fullName}</Text>
+          <Text style={styles.eyebrow}>TODAY</Text>
+          <Text style={styles.heading}>{selectedProject?.name || profile?.projectName || "Your project"}</Text>
           <Text style={styles.role}>{roleLabel}</Text>
           <Text style={styles.crew}>
             {crewDisplay(profile?.crewNumber ?? null, profile?.crewName ?? null)}
           </Text>
         </View>
+
+        <Pressable onPress={() => router.push("/(drawer)/sync-centre" as Href)} style={styles.syncCard}>
+          <View style={styles.syncCardIcon}><CheckCircle2 size={18} color="#047857" /></View>
+          <View style={{ flex: 1 }}><Text style={styles.syncCardTitle}>Connection & saved work</Text><SyncStatus compact /></View>
+          <ChevronRight size={18} color="#64748b" />
+        </Pressable>
+        <Pressable onPress={() => router.push("/(drawer)/offline-preparation" as Href)} style={styles.offlinePrepLink}><Text style={styles.offlinePrepText}>Prepare this project for offline use</Text><ChevronRight size={16} color="#2563eb" /></Pressable>
+
+        <SectionHeader title="Quick actions" subtitle="Get straight to today’s field work." />
+        <View style={styles.quickActions}>
+          {canUseDockets ? <QuickAction icon={<ClipboardList size={21} color="#1d4ed8" />} label="Daily Docket" onPress={() => router.push("/(drawer)/daily-dockets" as Href)} /> : null}
+          {canUseTowerProgress ? <QuickAction icon={<Gauge size={21} color="#047857" />} label="Tower Progress" onPress={() => router.push("/(drawer)/tower-progress" as Href)} /> : null}
+          {canUseMaterials ? <QuickAction icon={<Boxes size={21} color="#7c3aed" />} label="Materials" onPress={() => router.push("/(drawer)/materials" as Href)} /> : null}
+          {canUseRevisions ? <QuickAction icon={<ShieldCheck size={21} color="#be123c" />} label="Rectifications" onPress={() => router.push("/(drawer)/revisions" as Href)} /> : null}
+          {canUseVehiclePrestarts ? <QuickAction icon={<CheckCircle2 size={21} color="#0369a1" />} label="Prestarts" onPress={() => router.push("/(drawer)/prestarts" as Href)} /> : null}
+          {canUseDeliveries ? <QuickAction icon={<Truck size={21} color="#c2410c" />} label="Deliveries" onPress={() => router.push("/(drawer)/truck-delivery" as Href)} /> : null}
+        </View>
+
+        {recentTowers.length ? <>
+          <SectionHeader title="Recent towers" subtitle="Your last opened towers in this project." />
+          <View style={styles.recentTowerList}>{recentTowers.slice(0, 4).map(tower => <Pressable key={tower.id} onPress={() => router.push({ pathname: "/(drawer)/tower-progress", params: { towerId: tower.id } } as Href)} style={styles.recentTower}><RadioTower size={17} color="#2563eb" /><Text style={styles.recentTowerText} numberOfLines={1}>{tower.label}</Text><ChevronRight size={16} color="#94a3b8" /></Pressable>)}</View>
+        </> : null}
 
         {profileError ? (
           <ErrorCard title="Profile could not be loaded" message={profileError} />
@@ -1069,6 +1076,14 @@ function SectionHeader({
   );
 }
 
+function QuickAction({ icon, label, onPress }: { icon: React.ReactNode; label: string; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" onPress={onPress} style={styles.quickAction}>
+    <View style={styles.quickActionIcon}>{icon}</View>
+    <Text style={styles.quickActionLabel}>{label}</Text>
+    <ChevronRight size={16} color="#94a3b8" />
+  </Pressable>;
+}
+
 function TonePill({ tone, label }: { tone: Tone; label: string }) {
   const palette = tonePalette(tone);
   return (
@@ -1230,6 +1245,18 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     paddingBottom: 2,
   },
+  syncCard: { minHeight: 62, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, backgroundColor: "#fff", borderWidth: 1, borderColor: "#e2e8f0" },
+  syncCardIcon: { width: 34, height: 34, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: "#ecfdf5" },
+  syncCardTitle: { color: "#334155", fontSize: 11, fontWeight: "800", marginBottom: 1 },
+  offlinePrepLink: { minHeight: 42, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, borderRadius: 11, backgroundColor: "#eff6ff" },
+  offlinePrepText: { color: "#1d4ed8", fontSize: 12, fontWeight: "800" },
+  quickActions: { gap: 8 },
+  quickAction: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#fff", borderRadius: 13, borderWidth: 1, borderColor: "#e2e8f0" },
+  quickActionIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: "#f8fafc", alignItems: "center", justifyContent: "center" },
+  quickActionLabel: { flex: 1, color: "#0f172a", fontSize: 14, fontWeight: "800" },
+  recentTowerList: { gap: 7 },
+  recentTower: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 12, backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#e2e8f0" },
+  recentTowerText: { flex: 1, color: "#0f172a", fontSize: 13, fontWeight: "800" },
   eyebrow: {
     color: "#2563eb",
     fontSize: 10,
