@@ -36,6 +36,7 @@ export function QualityShell({
   virtualRows,
   listPositionKey,
   listScopeKey,
+  onRefresh,
 }: PropsWithChildren<{
   permission: "mobile.defects" | "mobile.rectifications";
   title: string;
@@ -45,6 +46,7 @@ export function QualityShell({
   virtualRows?: {id:string;content:ReactNode}[];
   listPositionKey?: string;
   listScopeKey?: string;
+  onRefresh?: () => Promise<void>;
 }>) {
   const { profile } = useAuth();
   const { refreshing, refresh, cachedAt, error, data } = useQuality();
@@ -110,7 +112,7 @@ export function QualityShell({
           {children}
   </View>;
   return <PermissionScreen permission={permission}><SafeAreaView style={styles.safe}>
-    {virtualRows?<FlatList ref={flatListRef} data={virtualRows} keyExtractor={row=>row.id} renderItem={({item})=><View style={{marginBottom:compactHeader?4:8}}>{item.content}</View>} onViewableItemsChanged={handleViewableChanged} viewabilityConfig={qualityListViewability} onScroll={handleScroll} scrollEventThrottle={100} onContentSizeChange={handleContentSizeChange} onScrollToIndexFailed={handleScrollToIndexFailed} contentContainerStyle={[styles.content,compactHeader&&styles.compactContent]} ListHeaderComponent={content} ListFooterComponent={<AppFooter/>} initialNumToRender={8} maxToRenderPerBatch={6} windowSize={5} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void refresh()}/>}/>:<ScrollView ref={scrollRef} onScroll={handleScroll} scrollEventThrottle={100} onContentSizeChange={handleContentSizeChange} contentContainerStyle={[styles.content,compactHeader&&styles.compactContent]} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void refresh()}/>} keyboardShouldPersistTaps="handled">{content}<AppFooter/></ScrollView>}
+    {virtualRows?<FlatList ref={flatListRef} data={virtualRows} keyExtractor={row=>row.id} renderItem={({item})=><View style={{marginBottom:compactHeader?4:8}}>{item.content}</View>} onViewableItemsChanged={handleViewableChanged} viewabilityConfig={qualityListViewability} onScroll={handleScroll} scrollEventThrottle={100} onContentSizeChange={handleContentSizeChange} onScrollToIndexFailed={handleScrollToIndexFailed} contentContainerStyle={[styles.content,compactHeader&&styles.compactContent]} ListHeaderComponent={content} ListFooterComponent={<AppFooter/>} initialNumToRender={8} maxToRenderPerBatch={6} windowSize={5} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void (onRefresh ? onRefresh() : refresh())}/>}/>:<ScrollView ref={scrollRef} onScroll={handleScroll} scrollEventThrottle={100} onContentSizeChange={handleContentSizeChange} contentContainerStyle={[styles.content,compactHeader&&styles.compactContent]} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void (onRefresh ? onRefresh() : refresh())}/>} keyboardShouldPersistTaps="handled">{content}<AppFooter/></ScrollView>}
   </SafeAreaView></PermissionScreen>;
 }
 

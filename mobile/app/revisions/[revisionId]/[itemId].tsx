@@ -4,13 +4,11 @@ import { validateDetailValues, EMPTY_DETAIL_SCHEMA, operationalDetailSummary, ty
 import { findingReadiness } from "../../../../lib/quality/finding-readiness";
 import { sourceDateDisplay } from "../../../../lib/quality/punchlist-import-values";
 import { qualityDisplayName } from "../../../../lib/quality/display-name";
-import { useFocusEffect } from "@react-navigation/native";
 import { QualityEvidenceGallery } from "@/components/quality/QualityEvidenceGallery";
 import { RevisionMemberFields } from "@/components/quality/RevisionMemberFields";
 import { router, type Href, useLocalSearchParams } from "expo-router";
 import {
   useEffect,
-  useCallback,
   useRef,
   useMemo,
   useState,
@@ -39,6 +37,7 @@ import {
   cachedQualityMemberCatalog,
   refreshQualityMemberCatalog,
   refreshQualityRevisionDetail,
+  refreshStaleQualityRevisionDetail,
   type QualityMemberCatalogRow,
 } from "@/lib/api/quality";
 import { enqueueRevisionItemUpdate } from "@/lib/offline/quality-sync";
@@ -82,6 +81,7 @@ export default function RevisionItemScreen() {
     setLoading(true);
 
     void (async () => {
+      const startedAt = Date.now();
       try {
         const cached =
           await cachedQualityRevisionDetail(
@@ -92,14 +92,11 @@ export default function RevisionItemScreen() {
         if (active && cached?.value) {
           setDetail(cached.value);
         }
+        if (__DEV__) console.debug("[REVISION FINDING OPEN]", { revisionId, itemId, source: "cache", durationMs: Date.now() - startedAt, found: Boolean(cached?.value) });
 
         if (online) {
-          const live =
-            await refreshQualityRevisionDetail(
-              projectId,
-              revisionId,
-            );
-          if (active) setDetail(live);
+          const live = await refreshStaleQualityRevisionDetail(projectId, revisionId, cached?.value.generatedAt, cached ? "stale_background_refresh" : "initial_open");
+          if (active && live) setDetail(live);
         }
       } catch (error) {
         console.warn(
@@ -114,7 +111,7 @@ export default function RevisionItemScreen() {
     return () => {
       active = false;
     };
-  }, [online, projectId, revisionId, syncing]);
+  }, [online, projectId, revisionId, itemId]);
 
   const revision = detail?.revision ?? null;
   const item =
@@ -161,13 +158,15 @@ export default function RevisionItemScreen() {
   const [issuePickerOpen, setIssuePickerOpen] = useState(false);
   const [beforePhotos, setBeforePhotos] = useState<LocalQualityPhoto[]>([]);
   const [hasPendingEdit, setHasPendingEdit] = useState(false);
+  const [pendingNeedsAttention, setPendingNeedsAttention] = useState(false);
   const [editLoaded, setEditLoaded] = useState(false);
   const selectedIssue = data?.issueTypes.find(row=>row.id===selectedIssueId);
   const locked = hasPendingEdit || !editLoaded || Boolean(revision?.finalised_at) || !["Draft", "Open", "In Progress"].includes(revision?.status || "") || item?.status === "Verified";
   const [editVersion,setEditVersion]=useState<number|undefined>();
   const dirty=useRef(false);
   useEffect(()=>{if(!revision?.project_id||!revision.tower_id)return;let active=true;void (async()=>{const cached=await cachedQualityMemberCatalog(revision.project_id,revision.tower_id);if(active&&cached?.value)setMemberCatalog(cached.value);if(online)try{const rows=await refreshQualityMemberCatalog(revision.project_id,revision.tower_id);if(active)setMemberCatalog(rows);}catch{/* Preserve the cached tower segment list offline. */}})();return()=>{active=false;};},[online,revision?.project_id,revision?.tower_id]);
-  useFocusEffect(useCallback(()=>{if(online)void refreshQualityRevisionDetail(projectId,revisionId).then(setDetail).catch(()=>undefined);},[online,projectId,revisionId]));
+  const wasSyncingRef=useRef(false);
+  useEffect(()=>{const wasSyncing=wasSyncingRef.current;wasSyncingRef.current=syncing;if(wasSyncing&&!syncing&&projectId&&revisionId)void cachedQualityRevisionDetail(projectId,revisionId).then(cached=>{if(cached?.value)setDetail(cached.value);});},[syncing,projectId,revisionId]);
   const [afterPhotos, setAfterPhotos] =
     useState<LocalQualityPhoto[]>([]);
   const [saving, setSaving] =
@@ -177,8 +176,10 @@ export default function RevisionItemScreen() {
     let active = true;
     if (item && !dirty.current) void queueRows().then(rows => {
       if (!active || dirty.current) return;
-      const pending = rows.filter(row=>row.kind==="quality_revision_item_update" && (row.payload as OfflineRevisionItemUpdate).itemId===item.id).at(-1)?.payload as OfflineRevisionItemUpdate | undefined;
+      const pendingRow = rows.filter(row=>row.kind==="quality_revision_item_update" && (row.payload as OfflineRevisionItemUpdate).itemId===item.id).at(-1);
+      const pending = pendingRow?.payload as OfflineRevisionItemUpdate | undefined;
       setHasPendingEdit(Boolean(pending));
+      setPendingNeedsAttention(Boolean(pendingRow && ["failed","retryable_failure","requires_reconciliation"].includes(pendingRow.status)));
       setEditVersion(pending?.expectedVersion ?? item.record_version);
       setOperationalDetails(pending?.operationalDetails ?? item.operational_details ?? {});
       setSelectedIssueId(pending?.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId);
@@ -233,6 +234,7 @@ export default function RevisionItemScreen() {
     setSaving(true);
 
     try {
+      const startedAt=Date.now();
       await enqueueRevisionItemUpdate({
         revisionId: revision!.id,
         itemId: item!.id,
@@ -250,17 +252,8 @@ export default function RevisionItemScreen() {
         issueTypeId: selectedIssueId,
       });
 
-      if (online) {
-        await syncNow({ manual: false });
-        try {
-          await refreshQualityRevisionDetail(
-            revision!.project_id,
-            revision!.id,
-          );
-        } catch {
-          // The queue is authoritative.
-        }
-      }
+      if (__DEV__) console.debug("[REVISION RECTIFICATION SAVE]", { revisionId, itemId, durationMs: Date.now()-startedAt, source: "local_queue", fullFetch: false });
+      if (online) void syncNow({ manual: false });
 
       Alert.alert(
         online
@@ -304,7 +297,7 @@ export default function RevisionItemScreen() {
     >
       <View style={q.card}>
         <Text style={q.cardTitle}>FLI # {item.fli_number || `FLI-${String(item.item_number).padStart(3, "0")}`}</Text>
-        <View style={{flexDirection:"row",flexWrap:"wrap",gap:10}}>{[item.assigned_flag && `Flag ${item.assigned_flag}`,item.leg && `Leg ${item.leg}`].filter(Boolean).map(value=><Text key={String(value)} style={q.muted}>{value}</Text>)}</View>
+        <View style={{flexDirection:"row",flexWrap:"wrap",gap:10}}>{[item.assigned_flag && `Flag ${item.assigned_flag}`].filter(Boolean).map(value=><Text key={String(value)} style={q.muted}>{value}</Text>)}</View>
         <View style={q.row}>
           <QualityStatusPill
             value={findingReadiness(item,files.filter(file=>file.file_role==="before_photo").length,afterFiles.length).workflow}
@@ -332,6 +325,7 @@ export default function RevisionItemScreen() {
         <Text style={q.muted}>
           {[
             towerSegment || item.tower_segment,
+            item.leg ? `Leg ${item.leg}` : "",
             (memberNumber || item.member_number)
               ? `Member ${memberNumber || item.member_number}`
               : "",
@@ -341,7 +335,7 @@ export default function RevisionItemScreen() {
           ]
             .filter(Boolean)
             .join(" · ") ||
-            "No steel reference"}
+            "No section or leg reference"}
         </Text>
         {!locked?<RevisionMemberFields members={memberCatalog} segment={towerSegment} memberNumber={memberNumber} drawingNumber={drawingNumber} onSegmentChange={(segment,keep)=>{dirty.current=true;setTowerSegment(segment);if(!keep){setMemberNumber("");setDrawingNumber("");}}} onSelectMember={member=>{dirty.current=true;setTowerSegment(member.towerSegment||towerSegment);setMemberNumber(member.memberNumber);setDrawingNumber(member.drawingNumber||"");}}/>:null}
         {operationalDetailSummary(selectedIssue?.detail_schema||issue?.detail_schema,operationalDetails)?<Text style={[q.cardTitle,{fontSize:13,color:"#1e3a8a"}]}>{operationalDetailSummary(selectedIssue?.detail_schema||issue?.detail_schema,operationalDetails)}</Text>:null}
@@ -353,8 +347,8 @@ export default function RevisionItemScreen() {
 
       <View style={q.card}>
         <Text style={q.cardTitle}>Before / After Evidence</Text>
-        {hasPendingEdit ? <Text style={q.muted}>This FLI has saved changes awaiting sync. Details below include your saved values. Sync or resolve its queued conflict before editing again.</Text> : null}
-        <QualityEvidenceGallery files={files} locked={Boolean(revision.finalised_at) || !["Draft","Open","In Progress"].includes(revision.status) || item.status==="Verified"} onChanged={deletedId=>{if(deletedId)setDetail(current=>current?{...current,files:current.files.filter(file=>file.id!==deletedId)}:current);if(online)void refreshQualityRevisionDetail(projectId,revisionId).then(setDetail).catch(()=>undefined);}}/>
+        {hasPendingEdit ? <Text style={q.muted}>{pendingNeedsAttention ? "Needs attention: this rectification is saved locally, but sync failed. Retry or resolve the queued conflict." : "Pending sync: this rectification is saved locally. Details below include your saved values."}</Text> : null}
+        <QualityEvidenceGallery files={files} locked={Boolean(revision.finalised_at) || !["Draft","Open","In Progress"].includes(revision.status) || item.status==="Verified"} onChanged={deletedId=>{if(deletedId)setDetail(current=>current?{...current,files:current.files.filter(file=>file.id!==deletedId)}:current);}}/>
         <View style={{flexDirection:"row",flexWrap:"wrap",gap:10}}><Text style={q.muted}>{item.source_type==="punchlist"?"Punchlist":"Manual"}</Text><Text style={q.muted}>{item.external_reference}</Text></View>
         {item.source_type==="punchlist"?<><Text>Inspector: {item.inspector_name || "Not supplied"}</Text>{item.source_date?<Text>Source Date: {sourceDateDisplay(item.source_date)}</Text>:null}<Text>Imported By: {qualityDisplayName(item.imported_by_label)}</Text></>:null}
         <Text>{findingReadiness(item,files.filter(file=>file.file_role==="before_photo").length,afterFiles.length).photosComplete?"Photos Complete":"Photos Incomplete"}</Text>

@@ -4,10 +4,18 @@ import { punchlistFilterSection } from "./punchlist";
 
 export const FIELD_STATUSES = ["All", "Open", "In Progress", "Ready", "Rectified"] as const;
 export const FIELD_GROUPS = ["Section", "Defect Type", "Status", "FLI"] as const;
-export type FieldListState = { search: string; status: string; section: string; defectType: string; source: string; assignment: string; group: typeof FIELD_GROUPS[number] };
-export const DEFAULT_FIELD_STATE: FieldListState = { search: "", status: "All", section: "", defectType: "", source: "", assignment: "", group: "Section" };
+export type FieldListState = { search: string; status: string; section: string; leg: string; defectType: string; source: string; assignment: string; group: typeof FIELD_GROUPS[number] };
+export const DEFAULT_FIELD_STATE: FieldListState = { search: "", status: "All", section: "", leg: "", defectType: "", source: "", assignment: "", group: "Section" };
+export const NO_LEG_FILTER = "__no_leg__";
+/** Normalise only a bare letter or the explicit "Leg X" form; leave other text untouched. */
+export function normalizeQualityLeg(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  const match = /^(?:leg\s*)?([a-z])$/i.exec(raw);
+  return match ? match[1].toUpperCase() : raw;
+}
 export type FieldItem = {
   pendingSync?: boolean;
+  pendingAttention?: boolean;
   id: string; status: string; fli_number?: string | null; item_number?: number | null;
   tower_segment?: string | null; issue_type_id?: string | null; other_issue_text?: string | null;
   assigned_flag?: string | null; source_type?: string | null; external_reference?: string | null;
@@ -16,7 +24,7 @@ export type FieldItem = {
   source_payload?: Record<string, unknown> | null;
   rectification_comment?: string | null; operational_details?: DetailValues | null;
 };
-export type FieldRow<T extends FieldItem = FieldItem> = { item: T; section: string; defectType: string; issueName: string; workflow: string; source: string; assignment: string; search: string };
+export type FieldRow<T extends FieldItem = FieldItem> = { item: T; section: string; leg: string; defectType: string; issueName: string; workflow: string; source: string; assignment: string; search: string };
 export function fieldListRows<T extends FieldItem>(items: T[], types: { id: string; name: string }[], files: { revision_item_id: string | null; file_role: string; deletion_pending?: boolean }[]): FieldRow<T>[] {
   const issues = new Map(types.map(type => [type.id, type.name]));
   const byName = new Map<string, string[]>();
@@ -43,12 +51,12 @@ export function fieldListRows<T extends FieldItem>(items: T[], types: { id: stri
     const defectType = item.issue_type_id || (candidates.length === 1 ? candidates[0] : `text:${sourceIssueName}`);
     const issueName = issues.get(defectType) || sourceIssueName;
     const sourceSection=punchlistFilterSection(item);
-    return { item, section: sourceSection, defectType, issueName, workflow, source: item.source_type === "punchlist" ? "Punchlist" : "Manual", assignment: item.assigned_flag?.trim() || "", search: [item.fli_number, item.external_reference, item.member_number, item.leg, sourceSection, item.tower_segment, item.finding, issueName].join(" ").toLowerCase() };
+    return { item, section: sourceSection, leg: normalizeQualityLeg(item.leg), defectType, issueName, workflow, source: item.source_type === "punchlist" ? "Punchlist" : "Manual", assignment: item.assigned_flag?.trim() || "", search: [item.fli_number, item.external_reference, item.member_number, item.leg, sourceSection, item.tower_segment, item.finding, issueName].join(" ").toLowerCase() };
   });
 }
 export function filterFieldRows<T extends FieldItem>(rows: FieldRow<T>[], state: FieldListState) {
   const search = state.search.trim().toLowerCase();
-  return rows.filter(row => (!search || row.search.includes(search)) && (state.status === "All" || row.workflow === state.status) && (!state.section || row.section === state.section) && (!state.defectType || row.defectType === state.defectType) && (!state.source || row.source === state.source) && (!state.assignment || (state.assignment === "__unassigned__" ? !row.assignment : row.assignment === state.assignment)));
+  return rows.filter(row => (!search || row.search.includes(search)) && (state.status === "All" || row.workflow === state.status) && (!state.section || row.section === state.section) && (!state.leg || (state.leg === NO_LEG_FILTER ? !row.leg : row.leg === normalizeQualityLeg(state.leg))) && (!state.defectType || row.defectType === state.defectType) && (!state.source || row.source === state.source) && (!state.assignment || (state.assignment === "__unassigned__" ? !row.assignment : row.assignment === state.assignment)));
 }
 export function groupFieldRows<T extends FieldItem>(rows: FieldRow<T>[], group: FieldListState["group"]) {
   const groups = new Map<string, FieldRow<T>[]>();

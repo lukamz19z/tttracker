@@ -2,15 +2,17 @@
   "expo": {
     "name": "TTTracker",
     "slug": "luka",
-    "version": "1.1.2",
+    "version": "1.1.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "tttracker",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
+
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "au.com.tttracker.app",
+      "buildNumber": "13",
       "associatedDomains": [
         "applinks:tttracker.com.au",
         "applinks:www.tttracker.com.au"
@@ -19,7 +21,9 @@
         "ITSAppUsesNonExemptEncryption": false
       }
     },
+
     "android": {
+      "versionCode": 13,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -72,10 +76,12 @@
         }
       ]
     },
+
     "web": {
       "output": "static",
       "favicon": "./assets/images/favicon.png"
     },
+
     "plugins": [
       "expo-router",
       [
@@ -92,20 +98,25 @@
       ],
       "expo-sqlite"
     ],
+
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
+
     "extra": {
       "router": {},
       "eas": {
         "projectId": "3b42e817-4840-47db-b737-1de206c24a27"
       }
     },
+
     "owner": "lukamz19s-team",
+
     "runtimeVersion": {
       "policy": "appVersion"
     },
+
     "updates": {
       "url": "https://u.expo.dev/3b42e817-4840-47db-b737-1de206c24a27"
     }

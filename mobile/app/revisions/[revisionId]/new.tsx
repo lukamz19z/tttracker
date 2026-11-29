@@ -31,6 +31,7 @@ import {
   cachedQualityRevisionDetail,
   refreshQualityMemberCatalog,
   refreshQualityRevisionDetail,
+  refreshStaleQualityRevisionDetail,
   type QualityMemberCatalogRow,
 } from "@/lib/api/quality";
 import { enqueueRevisionItemCreate } from "@/lib/offline/quality-sync";
@@ -107,12 +108,8 @@ export default function NewFindingScreen() {
         }
 
         if (online) {
-          const live =
-            await refreshQualityRevisionDetail(
-              projectId,
-              revisionId,
-            );
-          if (active) setDetail(live);
+          const live = await refreshStaleQualityRevisionDetail(projectId,revisionId,cached?.value.generatedAt,cached?"stale_background_refresh":"initial_open");
+          if (active && live) setDetail(live);
         }
       } catch (error) {
         console.warn(
@@ -295,17 +292,7 @@ export default function NewFindingScreen() {
         afterPhotos,
       });
 
-      if (online) {
-        await syncNow({ manual: false });
-        try {
-          await refreshQualityRevisionDetail(
-            revision!.project_id,
-            revision!.id,
-          );
-        } catch {
-          // Queue is authoritative; detail can refresh later.
-        }
-      }
+      if (online) void syncNow({ manual: false });
 
       Alert.alert(
         online ? "Finding saved" : "Saved offline",

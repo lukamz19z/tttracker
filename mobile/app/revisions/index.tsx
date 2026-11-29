@@ -35,12 +35,14 @@ import { useSync } from "@/contexts/SyncContext";
 import { logMobilePerf } from "@/lib/perf-trace";
 import {
   cachedQualityMemberCatalog,
+  cachedQualityRevisionDetail,
   cachedQualityRevisionList,
   listQualityRevisions,
   refreshQualityMemberCatalog,
   refreshQualityRevisionDetail,
   type QualityMemberCatalogRow,
 } from "@/lib/api/quality";
+import { revisionNeedsRefresh } from "@/lib/api/revision-freshness";
 import { prepareQualityOfflinePack } from "@/lib/offline/quality-offline-packs";
 import {
   listRevisionWorkspaces,
@@ -288,7 +290,7 @@ export default function RevisionsScreen() {
     ],
   );
 
-  const loadFirstPage = useCallback(async () => {
+  const loadFirstPage = useCallback(async (force = false) => {
     if (!projectId) {
       setRows([]);
       setLocalRevisions([]);
@@ -329,6 +331,7 @@ export default function RevisionsScreen() {
         }
         return;
       }
+      if (hadCache && !force && !revisionNeedsRefresh(cached?.updatedAt)) return;
 
       const live = await listQualityRevisions({
         projectId,
@@ -391,7 +394,8 @@ export default function RevisionsScreen() {
         offlineStarted.current.add(row.id);
         setOfflinePackProgress({current:completed+1,total:pending.length,findings:row.itemCount,cached:0,previews:0});
         try{
-          const detail=await refreshQualityRevisionDetail(projectId,row.id);
+          const cached=await cachedQualityRevisionDetail(projectId,row.id);
+          const detail=cached?.value || await refreshQualityRevisionDetail(projectId,row.id,"offline_pack_missing_cache");
           await prepareQualityOfflinePack({projectId,revisionId:row.id,detail,onProgress:pack=>{if(active)setOfflinePackProgress({current:completed+1,total:pending.length,findings:pack.cachedFindings,cached:pack.cachedPreviews,previews:pack.previews});}});
         }catch{/* individual failed packs remain retryable in their detail screen */}
         completed++;
@@ -474,6 +478,7 @@ export default function RevisionsScreen() {
       root
       listPositionKey={`quality:mobile:list:${projectId}:revisions`}
       listScopeKey={listScopeKey}
+      onRefresh={()=>loadFirstPage(true)}
       title="Revisions / Rectifications"
       subtitle="Filter by tower, member and inspection stage. Record text is searched separately."
     >

@@ -1,5 +1,6 @@
 import { useSync } from "@/contexts/SyncContext";
 import { cachedQualityRevisionList,listQualityRevisions } from "@/lib/api/quality";
+import { revisionNeedsRefresh } from "@/lib/api/revision-freshness";
 import type { QualityRevisionListRow } from "@/types/quality";
 import { qualityTowerDisplay } from "../../../lib/quality/tower-label";
 import { revisionDeletion } from "@/lib/offline/revision-deletions";
@@ -60,15 +61,18 @@ function RevisionsScreenContent() {
 
   const [status, setStatus] = useState("All");
   const [localRevisions, setLocalRevisions] = useState<RevisionWorkspace[]>([]);
+  const projectId = data?.projectId;
+  const towerRows = data?.towers;
+  const itemRows = data?.items;
 
   const towers = useMemo(
-    () => (Array.isArray(data?.towers) ? data.towers : []),
-    [data?.towers],
+    () => (Array.isArray(towerRows) ? towerRows : []),
+    [towerRows],
   );
   const revisions = serverRows;
   const items = useMemo(
-    () => (Array.isArray(data?.items) ? data.items : []),
-    [data?.items],
+    () => (Array.isArray(itemRows) ? itemRows : []),
+    [itemRows],
   );
   const projectCode =
     clean(data?.project?.project_number) || clean(data?.project?.name) ||
@@ -139,7 +143,7 @@ function RevisionsScreenContent() {
 
   useFocusEffect(
     useCallback(() => {
-      if (!data?.projectId) {
+      if (!projectId) {
         setLocalRevisions([]);
         return;
       }
@@ -147,7 +151,7 @@ function RevisionsScreenContent() {
 
       let active = true;
 
-      void listRevisionWorkspaces(data.projectId).then((rows) => {
+      void listRevisionWorkspaces(projectId).then((rows) => {
         if (!active) return;
 
         const seenIds=new Set(revisions.map(row=>row.id));
@@ -161,26 +165,35 @@ function RevisionsScreenContent() {
       return () => {
         active = false;
       };
-    }, [data?.projectId, revisions, syncing]),
+    }, [projectId, revisions, syncing]),
   );
 
   useFocusEffect(useCallback(()=>{
-    if(!data?.projectId || syncing) return;
+    if(!projectId || syncing) return;
     let active=true;
-    const input={projectId:data.projectId,query:search,status};
+    const input={projectId,query:search,status};
     void (async()=>{
       const cached=await cachedQualityRevisionList(input);
       if(active && cached?.value) {setServerRows(cached.value.rows);setNextOffset(cached.value.nextOffset);}
-      if(online) try {const page=await listQualityRevisions(input);if(active){setServerRows(page.rows);setNextOffset(page.nextOffset);setListError(null);}}
+      if(online && revisionNeedsRefresh(cached?.updatedAt)) try {const page=await listQualityRevisions(input);if(active){setServerRows(page.rows);setNextOffset(page.nextOffset);setListError(null);}}
       catch(error){if(active)setListError(error instanceof Error?error.message:"Using cached Rectifications.");}
     })();
     return()=>{active=false;};
-  },[data?.projectId,online,search,status,syncing]));
+  },[projectId,online,search,status,syncing]));
+
+  const refreshList = useCallback(async()=>{
+    if(!projectId || !online)return;
+    try {
+      const page=await listQualityRevisions({projectId,query:search,status});
+      setServerRows(page.rows);setNextOffset(page.nextOffset);setListError(null);
+    } catch(error) {setListError(error instanceof Error?error.message:"Couldn't refresh. Showing saved Rectifications.");}
+  },[projectId,online,search,status]);
 
   return (
     <QualityShell
       permission="mobile.rectifications"
       root
+      onRefresh={refreshList}
       title="Revisions / Rectifications"
       subtitle="Each tower Revision is a RECT record. Every flagged issue inside it receives its own FLI number."
     >

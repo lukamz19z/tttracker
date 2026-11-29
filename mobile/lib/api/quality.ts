@@ -3,7 +3,9 @@ import { fetch as binaryFetch } from "expo/fetch";
 import { Image as NativeImage } from "react-native";
 import { manuallyOffline } from "@/lib/offline/connectivity";
 import { getOfflineDirectoryUri, offlineFileExists, persistOfflineFile, removeOfflineFile } from "@/lib/offline/files";
-import { reconcileRevisionDetail } from "@/lib/offline/revision-workspaces";
+import { listRevisionWorkspaces, reconcileRevisionDetail } from "@/lib/offline/revision-workspaces";
+import { effectiveRevisionDetail, type PendingItemState } from "@/lib/offline/revision-item-state";
+import { createRevisionRefreshGate, revisionNeedsRefresh } from "./revision-freshness";
 import { filterDeletedRevisions, revisionDeletion } from "@/lib/offline/revision-deletions";
 import { canonicalCaptureTime } from "../../../lib/quality/date-time";
 import { File, Paths } from "expo-file-system";
@@ -338,7 +340,7 @@ async function hydrateQualityPhotoLocalUris(projectId:string,files:QualityFile[]
   }));
 }
 
-export async function refreshQualityRevisionDetail(
+async function fetchQualityRevisionDetail(
   projectId: string,
   revisionId: string,
 ) {
@@ -351,13 +353,62 @@ export async function refreshQualityRevisionDetail(
 
   if(await revisionDeletion(projectId,revisionId,payload.revision.mobile_client_mutation_id))throw new Error("This Rectification is deleted or pending deletion.");
 
+  if (!payload.items.length && !payload.files.length) {
+    const [previous, queued, workspaces] = await Promise.all([
+      getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId, revisionId)), queueRows(), listRevisionWorkspaces(projectId),
+    ]);
+    const workspace = workspaces.find(row => row.routeKey === revisionId || row.serverRevisionId === revisionId);
+    const hasPending = queued.some(row => row.kind.startsWith("quality_") &&
+      (row.payload as { projectId?: string; revisionId?: string }).projectId === projectId &&
+      (row.payload as { revisionId?: string }).revisionId === revisionId) || Boolean(workspace?.findings.length || workspace?.pendingUpdates.length);
+    if (hasPending && previous && (previous.value.items.length || previous.value.files.length)) {
+      if (__DEV__) console.debug("[REVISION REFRESH] retained cached findings during empty response with pending work", { revisionId });
+      return withPendingRevisionItems(projectId, revisionId, previous.value);
+    }
+  }
+
   payload.files=await hydrateQualityPhotoLocalUris(projectId,await withoutDeletedPhotos(payload.files));
+  const effective = await withPendingRevisionItems(projectId, revisionId, payload);
   await setCache(
     revisionDetailKey(projectId, revisionId),
-    payload,
+    effective,
   );
-  await reconcileRevisionDetail(projectId,payload);
-  return payload;
+  await reconcileRevisionDetail(projectId,effective);
+  return effective;
+}
+
+const revisionRefreshGate = createRevisionRefreshGate<QualityRevisionDetailPayload>();
+
+export function refreshQualityRevisionDetail(projectId: string, revisionId: string, reason = "explicit_pull") {
+  const key = revisionDetailKey(projectId, revisionId);
+  const started = Date.now();
+  const {promise, inFlight} = revisionRefreshGate.run(key, () => fetchQualityRevisionDetail(projectId, revisionId));
+  if (__DEV__) console.debug("[REVISION REFRESH]", { revisionId, reason, source: "server", inFlight });
+  if (!inFlight) void promise.then(() => {
+    if (__DEV__) console.debug("[REVISION REFRESH]", { revisionId, reason, durationMs: Date.now() - started, stage: "finished" });
+  }, () => {
+    if (__DEV__) console.debug("[REVISION REFRESH]", { revisionId, reason, durationMs: Date.now() - started, stage: "finished" });
+  });
+  return promise;
+}
+
+export async function refreshStaleQualityRevisionDetail(projectId: string, revisionId: string, generatedAt?: string | null, reason = "stale_background_refresh") {
+  const stale = revisionNeedsRefresh(generatedAt);
+  if (__DEV__) console.debug("[REVISION REFRESH]", { revisionId, reason, source: "cache", stale });
+  return stale ? refreshQualityRevisionDetail(projectId, revisionId, reason) : null;
+}
+
+async function withPendingRevisionItems(projectId: string, revisionId: string, detail: QualityRevisionDetailPayload) {
+  const [workspaces, queued] = await Promise.all([listRevisionWorkspaces(projectId), queueRows()]);
+  const workspace = workspaces.find(row => row.routeKey === revisionId || row.serverRevisionId === revisionId);
+  const pending: PendingItemState[] = [
+    ...(workspace?.pendingUpdates || []),
+    ...queued.filter(row => row.kind === "quality_revision_item_update" &&
+      (row.payload as { projectId?: string; revisionId?: string }).projectId === projectId &&
+      (row.payload as { revisionId?: string }).revisionId === revisionId)
+      .map(row => row.payload as PendingItemState),
+  ];
+  return effectiveRevisionDetail(detail, pending);
 }
 
 export async function cachedQualityRevisionDetail(
@@ -368,9 +419,48 @@ export async function cachedQualityRevisionDetail(
   const cached=await getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId,revisionId));
   if(cached){
     cached.value.files=await hydrateQualityPhotoLocalUris(projectId,await withoutDeletedPhotos(cached.value.files));
-    await setCache(revisionDetailKey(projectId,revisionId),cached.value);
+    cached.value=await withPendingRevisionItems(projectId,revisionId,cached.value);
   }
   return cached;
+}
+
+export async function persistPendingQualityRevisionDetail(projectId: string, revisionId: string) {
+  const cached = await cachedQualityRevisionDetail(projectId, revisionId);
+  if (cached) await setCache(revisionDetailKey(projectId, revisionId), cached.value);
+  return cached?.value ?? null;
+}
+
+export async function applyConfirmedQualityRevisionItem(projectId: string, revisionId: string, item: QualityRevisionItem) {
+  const cached = await getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId, revisionId));
+  if (!cached) return;
+  await setCache(revisionDetailKey(projectId, revisionId), await withPendingRevisionItems(projectId, revisionId, {
+    ...cached.value,
+    items: cached.value.items.some(row => row.id === item.id)
+      ? cached.value.items.map(row => row.id === item.id ? item : row)
+      : [...cached.value.items, item],
+  }));
+}
+
+/** One finding and its evidence are reconciled without fetching every FLI. */
+export async function reconcileQualityRevisionItem(projectId: string, revisionId: string, itemId: string) {
+  const started = Date.now();
+  const result = await apiJson<{ item: QualityRevisionItem; files: QualityFile[] }>(
+    `/api/mobile/quality/revisions/${encodeURIComponent(revisionId)}/items/${encodeURIComponent(itemId)}?projectId=${encodeURIComponent(projectId)}`,
+  );
+  if (!result.item || result.item.id !== itemId) throw new Error("Finding reconciliation returned the wrong item.");
+  const cached = await getCache<QualityRevisionDetailPayload>(revisionDetailKey(projectId, revisionId));
+  if (cached) {
+    const next = await withPendingRevisionItems(projectId, revisionId, {
+      ...cached.value,
+      items: cached.value.items.some(item => item.id === itemId)
+        ? cached.value.items.map(item => item.id === itemId ? result.item : item)
+        : [...cached.value.items, result.item],
+      files: [...cached.value.files.filter(file => file.revision_item_id !== itemId), ...await hydrateQualityPhotoLocalUris(projectId, await withoutDeletedPhotos(result.files || []))],
+    });
+    await setCache(revisionDetailKey(projectId, revisionId), next);
+  }
+  if (__DEV__) console.debug("[REVISION RECONCILE]", { revisionId, itemId, durationMs: Date.now() - started, source: "finding" });
+  return result;
 }
 
 export async function resolveQualityRevision(

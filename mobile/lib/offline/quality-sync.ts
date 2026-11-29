@@ -15,11 +15,12 @@ import { removeOfflineFile, offlineFileExists, getOfflineDirectoryUri, persistOf
 import { File } from "expo-file-system";
 import { requireOptionalNativeModule } from "expo";
 import { normalizeLegacyQualityPhoto, normalizeLegacyQualityQueueRecord } from "./quality-photo-queue-normalizer";
-import { uploadQualityPhoto, refreshQualityRevisionDetail, refreshQualityDefectDetail, updateDefect } from "@/lib/api/quality";
+import { uploadQualityPhoto, applyConfirmedQualityRevisionItem, persistPendingQualityRevisionDetail, reconcileQualityRevisionItem, refreshQualityRevisionDetail, refreshQualityDefectDetail, updateDefect } from "@/lib/api/quality";
 import type {
   DefectSeverity,
   InspectionStage,
   LocalQualityPhoto,
+  QualityRevisionItem,
   RevisionItemStatus,
 } from "@/types/quality";
 
@@ -247,6 +248,10 @@ export async function enqueueRevisionItemUpdate(
     },
     clientMutationId,
   );
+
+  // Persist the effective finding in the SQLite detail cache before returning
+  // to the editor. The queue remains the source of pending status on refresh.
+  await persistPendingQualityRevisionDetail(input.projectId, input.revisionId);
 
   return clientMutationId;
 }
@@ -591,7 +596,9 @@ async function syncRevisionItemUpdate(
   })});
   await uploadPhotos({projectId:payload.projectId,towerId:payload.towerId,revisionId:payload.revisionId,revisionItemId:payload.itemId,role:"before_photo",photos:payload.beforePhotos || []});
   await uploadPhotos({projectId:payload.projectId,towerId:payload.towerId,revisionId:payload.revisionId,revisionItemId:payload.itemId,role:"after_photo",photos:payload.afterPhotos});
-  await apiJson(endpoint,{method:"PATCH",body:JSON.stringify({expectedVersion:details.item.record_version,clientMutationId:`${payload.clientMutationId}:status`,status:payload.status})});
+  const confirmed=await apiJson<{item:QualityRevisionItem}>(endpoint,{method:"PATCH",body:JSON.stringify({expectedVersion:details.item.record_version,clientMutationId:`${payload.clientMutationId}:status`,status:payload.status})});
+  if(confirmed.item?.id!==payload.itemId || confirmed.item.status!==payload.status)throw new Error("Finding status update was not confirmed by the server.");
+  await applyConfirmedQualityRevisionItem(payload.projectId,payload.revisionId,confirmed.item);
 
 }
 
@@ -695,9 +702,15 @@ async function syncQualityRecord(record:QueueRecord) {
     await applyQualityQueueRecord(record);
     const current = (await listRevisionWorkspaces(payload.projectId || "")).find(row => row.routeKey === payload.revisionId || row.serverRevisionId === payload.revisionId || row.clientMutationId === payload.clientMutationId);
     const revisionId = current?.serverRevisionId || payload.revisionId;
-    if (record.kind !== "quality_revision_evidence_upload" && payload.projectId && revisionId && !revisionId.startsWith("local-")) {
-      try { await refreshQualityRevisionDetail(payload.projectId, revisionId); }
-      catch (error) { if (__DEV__) console.warn("Quality sync confirmed; detail refresh deferred", error instanceof Error ? error.message : "Refresh unavailable"); }
+    if (payload.projectId && revisionId && !revisionId.startsWith("local-")) {
+      try {
+        const itemId = record.kind === "quality_revision_item_create" ? current?.serverItems?.[payload.clientMutationId || ""]?.id : payload.itemId;
+        if (["quality_revision_item_update", "quality_revision_item_create", "quality_revision_evidence_upload", "quality_evidence_delete"].includes(record.kind) && itemId) {
+          await reconcileQualityRevisionItem(payload.projectId, revisionId, itemId);
+        } else if (["quality_revision_create", "quality_revision_finalise"].includes(record.kind)) {
+          await refreshQualityRevisionDetail(payload.projectId, revisionId, "mutation_reconcile");
+        }
+      } catch (error) { if (__DEV__) console.warn("Quality sync confirmed; targeted reconciliation deferred", error instanceof Error ? error.message : "Refresh unavailable"); }
     }
     if (__DEV__) console.debug("Quality sync operation", { ...details, stage: "complete", durationMs: Date.now() - startedAt });
   } catch (error) {

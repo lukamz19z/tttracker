@@ -59,6 +59,7 @@ import {
   cachedQualityRevisionDetail,
   refreshQualityMemberCatalog,
   refreshQualityRevisionDetail,
+  refreshStaleQualityRevisionDetail,
   resolveQualityRevision,
   submitRevisionForReview,
   type QualityMemberCatalogRow,
@@ -140,11 +141,12 @@ export default function RevisionDetailScreen() {
   const { data, loading: metadataLoading } = useQuality();
   const {can}=useAccess();
   const [queuedEdits, setQueuedEdits] = useState<OfflineRevisionItemUpdate[]>([]);
+  const [failedEditIds, setFailedEditIds] = useState<string[]>([]);
   const [deleteOpen,setDeleteOpen]=useState(false);
   const [deleteConfirmation,setDeleteConfirmation]=useState("");
   const [deleting,setDeleting]=useState(false);
   const { profile } = useAuth();
-  const { online, syncing, failedCount, pendingCount, syncNow, refresh: refreshSync } = useSync();
+  const { online, syncing, recoveryVersion, failedCount, pendingCount, syncNow, refresh: refreshSync } = useSync();
 
   const projectId =
     clean(data?.projectId) || clean(profile?.projectId);
@@ -334,12 +336,12 @@ export default function RevisionDetailScreen() {
   })), [workspace]);
   const fieldRows = useMemo(() => {
     const items = revisionItems.map(item => {
-      const pending = queuedEdits.filter(edit=>edit.itemId===item.id).at(-1);
-      return pending ? { ...item, status: pending.status, operational_details: pending.operationalDetails ?? item.operational_details, issue_type_id: pending.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId, rectification_comment: pending.rectificationComment, pendingSync: true } : item;
+      const pending = [...(workspace?.pendingUpdates || []), ...queuedEdits].filter(edit=>edit.itemId===item.id).at(-1);
+      return pending ? { ...item, status: pending.status, operational_details: pending.operationalDetails ?? item.operational_details, issue_type_id: pending.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId, rectification_comment: pending.rectificationComment, pendingSync: true, pendingAttention: failedEditIds.includes(item.id) } : item;
     });
     const localFiles = [...(workspace?.findings || []).flatMap(finding=>[...finding.beforePhotos.map(()=>({revision_item_id:finding.clientMutationId,file_role:"before_photo"})),...finding.afterPhotos.map(()=>({revision_item_id:finding.clientMutationId,file_role:"after_photo"}))]), ...queuedEdits.flatMap(edit=>[...(edit.beforePhotos || []).map(()=>({revision_item_id:edit.itemId,file_role:"before_photo"})),...edit.afterPhotos.map(()=>({revision_item_id:edit.itemId,file_role:"after_photo"}))])];
     return fieldListRows([...items, ...pendingFieldItems], data?.issueTypes || [], [...revisionFiles, ...localFiles]);
-  }, [revisionItems, data?.issueTypes, revisionFiles, pendingFieldItems, workspace, queuedEdits]);
+  }, [revisionItems, data?.issueTypes, revisionFiles, pendingFieldItems, workspace, queuedEdits, failedEditIds]);
   const statsProjectId = serverRevision?.project_id || workspace?.projectId;
   const currentStatsProjectId = data?.projectId;
   const revisionStats = useMemo(() => buildProjectRevisionStats(fieldRows.map(row=>row.item),statsProjectId,currentStatsProjectId,data?.issueTypes || []), [fieldRows,data?.issueTypes,statsProjectId,currentStatsProjectId]);
@@ -379,13 +381,15 @@ export default function RevisionDetailScreen() {
     )?.label ?? "Select flagged issue";
 
   const reloadDetail = useCallback(
-    async () => {
+    async (options: { force?: boolean; localOnly?: boolean } = {}) => {
       if (!projectId || !canonicalRevisionId) {
         return;
       }
 
       const queued = await queueRows();
       setQueuedEdits(queued.filter(row=>row.kind==="quality_revision_item_update" && (row.payload as OfflineRevisionItemUpdate).revisionId===canonicalRevisionId).map(row=>row.payload as OfflineRevisionItemUpdate));
+      setFailedEditIds(queued.filter(row=>row.kind==="quality_revision_item_update" && ["failed","retryable_failure","requires_reconciliation"].includes(row.status) && (row.payload as OfflineRevisionItemUpdate).revisionId===canonicalRevisionId).map(row=>(row.payload as OfflineRevisionItemUpdate).itemId));
+      const startedAt = Date.now();
       setDetailLoading(true);
       setDetailError(null);
       let hadCache = false;
@@ -402,15 +406,21 @@ export default function RevisionDetailScreen() {
           setDetail(cached.value);
           setOfflinePack(await cachedQualityOfflinePack(projectId,canonicalRevisionId));
         }
+        if (__DEV__) console.debug("[REVISION LOCAL LOAD]", { revisionId: canonicalRevisionId, durationMs: Date.now() - startedAt, found: hadCache });
 
-        if (online) {
-          const latest =
-            await refreshQualityRevisionDetail(
-              projectId,
-              canonicalRevisionId,
-            );
-          setDetail(latest);
-          void prepareQualityOfflinePack({projectId,revisionId:canonicalRevisionId,detail:latest,onProgress:setOfflinePack}).then(setOfflinePack).catch(()=>undefined);
+        if (online && !options.localOnly) {
+          try {
+            const latest = options.force
+              ? await refreshQualityRevisionDetail(projectId, canonicalRevisionId, "explicit_pull")
+              : await refreshStaleQualityRevisionDetail(projectId, canonicalRevisionId, cached?.value.generatedAt, hadCache ? "stale_background_refresh" : "initial_open");
+            if (latest) {
+              setDetail(latest);
+              void prepareQualityOfflinePack({projectId,revisionId:canonicalRevisionId,detail:latest,onProgress:setOfflinePack}).then(setOfflinePack).catch(()=>undefined);
+            }
+          } catch (refreshError) {
+            if (hadCache) setDetailError("Couldn't refresh. Showing saved data.");
+            else throw refreshError;
+          }
         }
       } catch (loadError) {
         if (!hadCache) {
@@ -431,7 +441,14 @@ export default function RevisionDetailScreen() {
     ],
   );
 
-  useFocusEffect(useCallback(()=>{void reloadDetail();},[reloadDetail]));
+  const openedScopeRef=useRef("");
+  useFocusEffect(useCallback(()=>{
+    const scope=`${projectId}:${canonicalRevisionId}`;
+    const firstOpen=openedScopeRef.current!==scope;
+    openedScopeRef.current=scope;
+    void reloadDetail(firstOpen ? {} : {localOnly:true});
+  },[canonicalRevisionId,projectId,reloadDetail]));
+  useEffect(()=>{if(recoveryVersion>0&&online&&canonicalRevisionId)void reloadDetail();},[recoveryVersion,online,canonicalRevisionId,reloadDetail]);
 
   useEffect(()=>{if(!projectId)return;let active=true;void Promise.all([qualityOfflineSettings(projectId),offlineQualityStorage(projectId)]).then(([settings,storage])=>{if(active){setOfflineSettings(settings);setOfflineStorage(storage);}}).catch(()=>undefined);return()=>{active=false;};},[projectId,offlinePack]);
 
@@ -457,7 +474,7 @@ export default function RevisionDetailScreen() {
       online &&
       canonicalRevisionId
     ) {
-      void reloadDetail();
+      void reloadDetail({localOnly:true});
     }
   }, [
     canonicalRevisionId,
@@ -937,6 +954,7 @@ export default function RevisionDetailScreen() {
 
   async function openFindingEvidence(itemId:string) {
     try {
+      if (__DEV__) console.debug("[REVISION VIEWER]", { revisionId: canonicalRevisionId, itemId, action: "open", fullFetch: false });
       const localFinding=workspace?.findings.find(row=>row.clientMutationId===itemId || workspace.serverItems?.[row.clientMutationId]?.id===itemId);
       const queued=queuedEdits.filter(row=>row.itemId===itemId).at(-1);
       const beforeLocal=localFinding?.beforePhotos || queued?.beforePhotos || [];
@@ -966,7 +984,7 @@ export default function RevisionDetailScreen() {
       const saved = (await listRevisionWorkspaces(workspace.projectId)).find(row => row.routeKey === workspace.routeKey);
       if (saved) setWorkspace(saved);
       Alert.alert(saved?.finalisedAt ? "Finalised" : "Pending sync", saved?.finalisedAt ? "Ready to submit for review." : "Finalisation will run after all findings and evidence sync.");
-      if (online) await reloadDetail();
+      if (online) await reloadDetail({localOnly:true});
     } catch (error) { Alert.alert("Finalisation pending", error instanceof Error ? error.message : "Tap Sync now to retry."); }
   }
 
@@ -984,7 +1002,7 @@ export default function RevisionDetailScreen() {
           });
           const saved=(await listRevisionWorkspaces(projectId)).find(row=>row.routeKey===workspace?.routeKey);
           if(saved) setWorkspace(saved);
-          await refreshSync();if(online) await reloadDetail();
+          await refreshSync();
         }catch(error){Alert.alert("Finding was not deleted",error instanceof Error?error.message:"Please retry.");}
       })();}},
     ]);
@@ -1029,7 +1047,7 @@ export default function RevisionDetailScreen() {
         `${title} submitted. ${count} configured recipient${count === 1 ? "" : "s"} notified.${result.notification?.warning ? `\n\n${result.notification.warning}` : ""}`,
       );
 
-      await reloadDetail();
+      await reloadDetail({localOnly:true});
     } catch (error) {
       Alert.alert(
         "Could not submit",
@@ -1058,8 +1076,7 @@ export default function RevisionDetailScreen() {
   }
 
   if (
-    workspaceLoading ||
-    ((metadataLoading || detailLoading) && !serverRevision && !workspace)
+    ((workspaceLoading || metadataLoading || detailLoading) && !serverRevision && !workspace)
   ) {
     return (
       <QualityShell
@@ -1092,12 +1109,16 @@ export default function RevisionDetailScreen() {
       permission="mobile.rectifications"
       compactHeader
       title={rectCode}
+      listPositionKey={fieldStateKey(profile?.userId || "", projectId, routeRevisionId)}
+      listScopeKey={`${projectId}:${routeRevisionId}`}
+      onRefresh={async()=>{if(online)await reloadDetail({force:true});}}
       virtualRows={fieldGroups.flatMap(group => [
         { id: `group:${group.label}`, content: <Text style={styles.title}>{group.label} · {group.rows.length}</Text> },
         ...group.rows.map(row => ({ id: row.item.id, content: <FieldFindingCard row={row} issueTypes={data?.issueTypes||[]} locked={Boolean(serverRevision?.finalised_at) || ["Ready for Review", "Closed"].includes(serverRevision?.status || "")} onOpen={()=>router.push(`/revisions/${encodeURIComponent(serverRevision?.id || routeRevisionId)}/${encodeURIComponent(row.item.id)}`)} onPhotos={()=>void openFindingEvidence(row.item.id)} onActions={()=>confirmDeleteFinding(row.item.fli_number || "Finding",row.item.id,revisionItems.find(item=>item.id===row.item.id)?.mobile_client_mutation_id || undefined)}/> })),
       ])}
       subtitle={[qualityTowerDisplay(tower?.name,workspace?.towerLabel,detail?.towerLabel),clean(serverRevision?.client_reference||workspace?.clientReference)?`Punchlist ${clean(serverRevision?.client_reference||workspace?.clientReference)}`:null,`${revisionItems.length+pendingFindingCount} FLI${revisionItems.length+pendingFindingCount===1?"":"s"}`,online?"Online":"Offline"].filter(Boolean).join(" · ")}
     >
+      {detailError ? <Text style={styles.notes}>{detailError}</Text> : null}
       <View style={styles.revisionCard}>
         {can("mobile.rectifications") ? <Pressable accessibilityLabel="Rectification actions" style={{alignSelf:"flex-end",minHeight:44,minWidth:44,alignItems:"center",justifyContent:"center"}} onPress={()=>Alert.alert("Rectification actions",deleteLabel,[{text:"Cancel",style:"cancel"},{text:"Delete Rectification",style:"destructive",onPress:()=>{setDeleteConfirmation("");setDeleteOpen(true);}}])}><Text style={{fontSize:24}}>⋮</Text></Pressable> : null}
         <Modal visible={deleteOpen} transparent onRequestClose={()=>{if(!deleting)setDeleteOpen(false);}}>
@@ -1151,7 +1172,7 @@ export default function RevisionDetailScreen() {
       <View style={{gap:6,paddingVertical:2}}>
         <Pressable accessibilityRole="button" style={styles.addIssuePrimary} onPress={openAddFinding}><Plus size={19} color="#fff"/><Text style={styles.addIssuePrimaryText}>Add Flagged Issue</Text></Pressable>
         <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
-          <Pressable accessibilityRole="button" style={[styles.compactAction,{backgroundColor:failedCount?"#fef2f2":pendingCount?"#fffbeb":"#ecfdf5",borderColor:failedCount?"#fecaca":pendingCount?"#fde68a":"#bbf7d0"}]} onPress={()=>void syncNow().then(()=>reloadDetail())}><Text style={{fontSize:11,fontWeight:"800",color:failedCount?"#b91c1c":pendingCount?"#92400e":"#166534"}}>{syncing?"Syncing…":failedCount?`Retry ${failedCount}`:pendingCount?`Sync ${pendingCount}`:"✓ Synced"}</Text></Pressable>
+          <Pressable accessibilityRole="button" style={[styles.compactAction,{backgroundColor:failedCount?"#fef2f2":pendingCount?"#fffbeb":"#ecfdf5",borderColor:failedCount?"#fecaca":pendingCount?"#fde68a":"#bbf7d0"}]} onPress={()=>void syncNow().then(()=>reloadDetail({localOnly:true}))}><Text style={{fontSize:11,fontWeight:"800",color:failedCount?"#b91c1c":pendingCount?"#92400e":"#166534"}}>{syncing?"Syncing…":failedCount?`Retry ${failedCount}`:pendingCount?`Sync ${pendingCount}`:"✓ Synced"}</Text></Pressable>
           {serverRevision&&!['Ready for Review','Closed'].includes(serverRevision.status)?<Pressable accessibilityRole="button" disabled={submitBusy} style={[styles.compactAction,{backgroundColor:"#eff6ff",borderColor:"#bfdbfe",opacity:submitBusy?0.65:1}]} onPress={()=>void submit()}><Text style={{fontSize:11,fontWeight:"800",color:"#1d4ed8"}}>{submitBusy?"Sending…":"Submit Review"}</Text></Pressable>:null}
           <Pressable accessibilityRole="button" style={[styles.compactAction,{backgroundColor:"#f1f5f9",borderColor:"#e2e8f0"}]} onPress={()=>Alert.alert("Rectification actions",workspace?.finalisedAt||serverRevision?.finalised_at?"This Rectification is finalised.":"Finalise the Rectification when field work is complete.",[{text:"Cancel",style:"cancel"},{text:workspace?.finalisedAt||serverRevision?.finalised_at?"Done":"Finalise",onPress:()=>{if(!workspace?.finalisedAt&&!serverRevision?.finalised_at)void finalise();}}])}><Text style={{fontSize:11,fontWeight:"800",color:"#475569"}}>More</Text></Pressable>
         </View>
@@ -1319,7 +1340,7 @@ export default function RevisionDetailScreen() {
         </Modal>
         {fieldState.error ? <Text style={styles.notes}>{fieldState.error}</Text> : null}
         <View style={[styles.card,{padding:9,gap:4}]}>
-          <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:8}}><Text style={styles.issueName}>Materials · {filteredRows.length} filtered FLIs</Text><Text style={styles.meta}>{revisionItems.filter(item=>["Rectified","Verified"].includes(item.status)).length}/{revisionItems.length} rectified</Text></View>
+          <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:8}}><Text style={styles.issueName}>Materials · {filteredRows.length} filtered FLIs</Text><Text style={styles.meta}>{revisionStats.completed}/{revisionStats.total} rectified{workspace?.pendingUpdates.length || queuedEdits.length ? " · Pending sync" : ""}</Text></View>
           {requirements.rows.map(row=><Text key={`${row.label}:${row.action}`} style={[styles.finding,{fontSize:12,fontWeight:"800"}]}>{row.quantity} × {row.label}{row.action ? ` · ${row.action}` : ""}</Text>)}
           {!requirements.rows.length ? <Text style={styles.meta}>No structured material requirements in this filter.</Text> : null}
           {requirements.incomplete ? <Text style={[styles.notes,{fontSize:11}]}>{requirements.incomplete} incomplete detail set(s) excluded.</Text> : null}
@@ -1706,8 +1727,8 @@ export default function RevisionDetailScreen() {
       </Modal>
 
       <Modal visible={offlineStorageOpen} transparent animationType="slide" onRequestClose={()=>setOfflineStorageOpen(false)}><SafeAreaView style={{flex:1,justifyContent:"center",padding:16,backgroundColor:"rgba(15,23,42,0.55)"}}><View style={[styles.card,{maxHeight:"80%"}]}><Text style={styles.issueName}>Offline Storage</Text><Text style={styles.meta}>{offlineStorage.packs.length} cached revisions · approximately {offlineStorage.megabytes} MB</Text>{offlineSettings?<><Text style={styles.meta}>Maximum cache size (MB)</Text><TextInput keyboardType="number-pad" value={String(offlineSettings.maxCacheMb)} onChangeText={value=>setOfflineSettings({...offlineSettings,maxCacheMb:Number(value)||64})} onEndEditing={()=>void saveQualityOfflineSettings(projectId,{maxCacheMb:offlineSettings.maxCacheMb})} style={styles.input}/><Text style={styles.meta}>Completed pack retention (days)</Text><TextInput keyboardType="number-pad" value={String(offlineSettings.completedRetentionDays)} onChangeText={value=>setOfflineSettings({...offlineSettings,completedRetentionDays:Number(value)||1})} onEndEditing={()=>void saveQualityOfflineSettings(projectId,{completedRetentionDays:offlineSettings.completedRetentionDays})} style={styles.input}/><Text style={styles.meta}>Preview JPEG quality · {offlineSettings.previewQuality}</Text><TextInput keyboardType="number-pad" value={String(offlineSettings.previewQuality)} onChangeText={value=>setOfflineSettings({...offlineSettings,previewQuality:Number(value)||60})} onEndEditing={()=>void saveQualityOfflineSettings(projectId,{previewQuality:offlineSettings.previewQuality})} style={styles.input}/><View style={styles.head}><Text style={styles.meta}>Cache supplied Before previews</Text><Switch value={offlineSettings.cacheBeforePreviews} onValueChange={value=>{setOfflineSettings({...offlineSettings,cacheBeforePreviews:value});void saveQualityOfflineSettings(projectId,{cacheBeforePreviews:value});}}/></View></>:null}<ScrollView>{offlineStorage.packs.map(pack=><View key={pack.revisionId} style={[styles.head,{paddingVertical:8}]}><View style={styles.grow}><Text style={styles.meta}>{pack.revisionId}</Text><Text style={styles.meta}>{pack.cachedFindings}/{pack.findings} findings · {pack.cachedPreviews}/{pack.previews} previews · {pack.status}</Text></View><Pressable disabled={pack.status!=="ready"} onPress={()=>void removeOfflinePack(pack.revisionId)} style={{padding:8,opacity:pack.status==="ready"?1:0.4}}><Text style={styles.notes}>Remove</Text></Pressable></View>)}</ScrollView><Pressable style={styles.addFinding} onPress={()=>setOfflineStorageOpen(false)}><Text style={styles.addFindingText}>Close</Text></Pressable></View></SafeAreaView></Modal>
-      {localGallery?<QualitySwipeViewer photos={localGallery.photos} initialIndex={localGallery.index} onDelete={id=>{const photo=[...(workspace?.findings.flatMap(row=>[...row.beforePhotos,...row.afterPhotos]) || []),...(workspace?.pendingUpdates.flatMap(row=>row.afterPhotos) || [])].find(row=>row.id===id);if(photo)void deleteLocalQualityPhoto(photo).then(async()=>{setLocalGallery(null);await reloadDetail();await refreshSync();}).catch(error=>Alert.alert("Photo deletion failed",String(error)));}} onClose={()=>setLocalGallery(null)}/>:null}
-      {findingEvidence?<QualityFindingEvidenceViewer before={findingEvidence.before} after={findingEvidence.after} onClose={()=>setFindingEvidence(null)}/>:null}
+      {localGallery?<QualitySwipeViewer photos={localGallery.photos} initialIndex={localGallery.index} onDelete={id=>{const photo=[...(workspace?.findings.flatMap(row=>[...row.beforePhotos,...row.afterPhotos]) || []),...(workspace?.pendingUpdates.flatMap(row=>row.afterPhotos) || [])].find(row=>row.id===id);if(photo)void deleteLocalQualityPhoto(photo).then(async()=>{setLocalGallery(null);await reloadDetail({localOnly:true});await refreshSync();}).catch(error=>Alert.alert("Photo deletion failed",String(error)));}} onClose={()=>{if(__DEV__)console.debug("[REVISION VIEWER]",{revisionId:canonicalRevisionId,action:"close",fullFetch:false});setLocalGallery(null);}}/>:null}
+      {findingEvidence?<QualityFindingEvidenceViewer before={findingEvidence.before} after={findingEvidence.after} onClose={()=>{if(__DEV__)console.debug("[REVISION VIEWER]",{revisionId:canonicalRevisionId,action:"close",fullFetch:false});setFindingEvidence(null);}}/>:null}
     </QualityShell>
   );
 }

@@ -34,6 +34,8 @@ export type PendingRevisionFinding = {
 export type PendingRevisionUpdate = {
   expectedVersion?: number;
   itemId: string;
+  operationalDetails?: DetailValues;
+  issueTypeId?: string | null;
   leg?: string | null;
   assignedFlag?: string | null;
   rectificationComment: string;

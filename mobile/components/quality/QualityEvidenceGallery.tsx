@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -129,6 +129,7 @@ export function QualityFindingEvidenceViewer({ before, after, onClose }: { befor
 export function QualityEvidenceGallery({ files, locked, onChanged }: { files: QualityFile[]; locked: boolean; onChanged: (deletedId?: string) => void }) {
   const { syncNow, online, refresh } = useSync();
   const [hidden, setHidden] = useState<string[]>([]), [viewer, setViewer] = useState<number | null>(null), [caching, setCaching] = useState("");
+  const viewerOpenedAt=useRef(0);
   const ordered = useMemo(() => files.filter(file => !hidden.includes(file.id)).sort((a, b) => a.file_role.localeCompare(b.file_role) * -1 || a.created_at.localeCompare(b.created_at)), [files, hidden]);
   const photos = useMemo(() => ordered.map(file => ({ id: file.id, role: file.file_role, file })), [ordered]);
   function remove(file: QualityFile) {
@@ -144,9 +145,9 @@ export function QualityEvidenceGallery({ files, locked, onChanged }: { files: Qu
   }
   return <View style={{ gap: 8 }}>{ordered.map((file, index) => {
     const group = ordered.filter(row => row.file_role === file.file_role);
-    return <View key={file.id} style={{ flexDirection: "row", alignItems: "center", borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 12 }}><Pressable style={{ flex: 1, padding: 12 }} onPress={() => setViewer(index)}><Text style={{ fontWeight: "800" }}>{file.file_role === "before_photo" ? "BEFORE" : "AFTER"} · {group.findIndex(row => row.id === file.id) + 1} of {group.length}</Text><Text numberOfLines={1}>{file.file_name}</Text></Pressable>{!locked ? <Pressable accessibilityLabel="Photo actions" style={{ padding: 14 }} onPress={() => remove(file)}><Text>⋯</Text></Pressable> : null}</View>;
+    return <View key={file.id} style={{ flexDirection: "row", alignItems: "center", borderWidth: 1, borderColor: "#cbd5e1", borderRadius: 12 }}><Pressable style={{ flex: 1, padding: 12 }} onPress={() => {viewerOpenedAt.current=Date.now();if(__DEV__)console.debug("[REVISION VIEWER]",{revisionId:file.revision_id,itemId:file.revision_item_id,action:"open",fullFetch:false});setViewer(index);}}><Text style={{ fontWeight: "800" }}>{file.file_role === "before_photo" ? "BEFORE" : "AFTER"} · {group.findIndex(row => row.id === file.id) + 1} of {group.length}</Text><Text numberOfLines={1}>{file.file_name}</Text></Pressable>{!locked ? <Pressable accessibilityLabel="Photo actions" style={{ padding: 14 }} onPress={() => remove(file)}><Text>⋯</Text></Pressable> : null}</View>;
   })}
     {ordered.length > 0 ? <Pressable disabled={caching.includes(" of ") || caching === "Downloading previews…"} onPress={() => void cache()} style={{ padding: 10 }}><Text>{caching || "Download evidence previews for offline use"}</Text></Pressable> : null}
-    {viewer !== null ? <QualitySwipeViewer photos={photos} initialIndex={viewer} onClose={() => setViewer(null)} online={online} /> : null}
+    {viewer !== null ? <QualitySwipeViewer photos={photos} initialIndex={viewer} onClose={() => {if(__DEV__)console.debug("[REVISION VIEWER]",{revisionId:photos[viewer]?.file?.revision_id,action:"close",durationMs:Date.now()-viewerOpenedAt.current,fullFetch:false});setViewer(null);}} online={online} /> : null}
   </View>;
 }
