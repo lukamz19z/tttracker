@@ -12,6 +12,8 @@ import {
 } from "@/lib/dockets/system-user-identity";
 import { isConfiguredBcReviewer } from "@/lib/dockets/reviewers";
 import { generateDailyDocketPdf } from "@/lib/dockets/daily-docket-pdf";
+import { docketApprovalRequirements } from "@/lib/dockets/approval-workflow";
+import { deliverFinalDailyDocket } from "@/lib/dockets/finalise";
 import { loadSystemPdfBranding } from "@/lib/branding/server";
 import {
   docketEmailShell,
@@ -91,6 +93,8 @@ type DocketRow = {
   crew: string | null;
   leading_hand: string | null;
   approval_status: string | null;
+  internal_review_required_at_submission?: boolean | null;
+  client_approval_required_at_submission?: boolean | null;
   bc_rep_name: string | null;
   bc_rep_email?: string | null;
   bc_rep_user_id?: string | null;
@@ -1181,6 +1185,9 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const docket = docketData as unknown as DocketRow;
+    if (!docketApprovalRequirements(docket).internalReviewRequired) {
+      return NextResponse.json({ error: "Internal review is not required for this submitted docket." }, { status: 409 });
+    }
 
     const { user } = await requireAuthenticatedProjectUser(
       docket.project_id,
@@ -1484,6 +1491,45 @@ export async function POST(request: Request, context: RouteContext) {
       ...docket,
       approval_revision: approvalRevision,
     };
+
+    if (!docketApprovalRequirements(docket).clientApprovalRequired) {
+      const finished = await admin.from("tower_daily_dockets").update({
+        approval_status: "final", approval_revision: approvalRevision, finalised_at: reviewedAt,
+        bc_approved_at: reviewedAt, bc_approved_by: user.id, bc_approved_name: reviewerName,
+        bc_approved_email: reviewerEmail, bc_reviewer_signature_data_url: reviewerSignature,
+        bc_approval_signature_data_url: reviewerSignature,
+      }).eq("id", docketId).in("approval_status", ["submitted_bc", "client_changes_requested"])
+        .select("id").maybeSingle();
+      if (finished.error || !finished.data) throw new Error(`The approved docket could not be finalised: ${finished.error?.message ?? "Status changed"}`);
+      const approved = await admin.from("tower_docket_approvals").update({
+        status: "approved", reviewed_by: user.id, reviewed_by_name: reviewerName,
+        reviewed_by_email: reviewerEmail, reviewed_at: reviewedAt,
+        signature_data_url: reviewerSignature, comments: comments || null,
+      }).eq("docket_id", docketId).eq("stage", "bc").eq("revision", approvalRevision).eq("status", "pending")
+        .select("id").maybeSingle();
+      const warnings: string[] = [];
+      if (approved.error || !approved.data) {
+        console.error("Daily Docket final but internal review audit row needs attention", { docketId, error: approved.error });
+        warnings.push("Internal review audit history needs attention.");
+      }
+      try {
+        await recordWorkflowEvents(admin, [{
+          docket_id: docketId, project_id: docket.project_id, event_type: "bc_approved",
+          revision: approvalRevision, performed_by: user.id, performed_by_name: reviewerName,
+          performed_by_email: reviewerEmail, comments: comments || null,
+          metadata: { client_approval_required: false },
+        }]);
+      } catch (auditError) {
+        console.error("Daily Docket final but workflow event could not be saved", auditError);
+        warnings.push("Workflow history needs attention.");
+      }
+      try { await deliverFinalDailyDocket(admin, docketId); }
+      catch (error) {
+        console.error("Daily Docket final; PDF/email delivery pending retry", error);
+        warnings.push("The docket is final, but PDF/email delivery needs attention.");
+      }
+      return NextResponse.json({ success: true, status: "final", revision: approvalRevision, warning: warnings.length ? warnings.join(" ") : null });
+    }
 
     const clientContentKeys = normaliseClientContentKeys(
       body.client_content_keys,

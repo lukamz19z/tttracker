@@ -1,11 +1,14 @@
 import { qualityCaptureLabel } from "./date-time";
 import { sourceDateDisplay } from "./punchlist-import-values";
+import { qualityLegLabel } from "./leg";
+import { memberMarksLabel, normalizeMemberMarks } from "./member-marks";
 export const WATERMARK_POSITIONS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
 export type WatermarkPosition = typeof WATERMARK_POSITIONS[number];
 export type EvidenceContext = Record<string, unknown>;
 
 export function watermarkLines(context: EvidenceContext) {
-  return [context.phase, context.project && `Project ${context.project}`, context.tower && (/^tower\b/i.test(String(context.tower)) ? context.tower : `Tower ${context.tower}`), context.reference && (context.kind === "defect" || String(context.reference).includes("Pending") ? context.reference : `RECT ${context.reference}`), context.kind === "defect" ? null : context.fli ? `FLI # ${context.fli}` : "Pending FLI", context.assignedFlag && `Assigned Flag: ${context.assignedFlag}`, context.leg && `Leg: ${context.leg}`, context.segment && `Segment: ${context.segment}`, context.member && `Member: ${context.member}`, context.drawing && `Drawing: ${context.drawing}`, context.issue && `Issue: ${context.issue}`, context.capturedBy && `Captured By: ${context.capturedBy}`, !context.capturedAt && context.capturedDate ? `Captured: ${sourceDateDisplay(String(context.capturedDate))} (time unknown)` : context.capturedAt ? `Captured: ${qualityCaptureLabel(context.capturedAt, context.timeZone, context.recordedAt)}` : qualityCaptureLabel(context.capturedAt, context.timeZone, context.recordedAt)].filter(Boolean).map(String);
+  const marks = normalizeMemberMarks(context.members ?? context.member);
+  return [context.phase, context.project && `Project ${context.project}`, context.tower && (/^tower\b/i.test(String(context.tower)) ? context.tower : `Tower ${context.tower}`), context.reference && (context.kind === "defect" || String(context.reference).includes("Pending") ? context.reference : `RECT ${context.reference}`), context.kind === "defect" ? null : context.fli ? `FLI # ${context.fli}` : "Pending FLI", context.assignedFlag && `Assigned Flag: ${context.assignedFlag}`, context.leg && qualityLegLabel(context.leg), context.segment && `Segment: ${context.segment}`, marks.length ? `${marks.length > 1 ? "Members" : "Member"}: ${memberMarksLabel(marks)}` : null, context.drawing && `Drawing: ${context.drawing}`, context.issue && `Issue: ${context.issue}`, context.capturedBy && `Captured By: ${context.capturedBy}`, !context.capturedAt && context.capturedDate ? `Captured: ${sourceDateDisplay(String(context.capturedDate))} (time unknown)` : context.capturedAt ? `Captured: ${qualityCaptureLabel(context.capturedAt, context.timeZone, context.recordedAt)}` : qualityCaptureLabel(context.capturedAt, context.timeZone, context.recordedAt)].filter(Boolean).map(String);
 }
 export function evidenceLayout(imageWidth: number, imageHeight: number, context: EvidenceContext, position: WatermarkPosition) {
   const width = Math.max(80, Math.round(imageWidth * 0.48));

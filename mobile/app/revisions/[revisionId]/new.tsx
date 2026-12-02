@@ -15,6 +15,7 @@ import {
 } from "react-native";
 
 import { QualityPhotoPicker } from "@/components/quality/QualityPhotoPicker";
+import { MemberMarksInput } from "@/components/quality/MemberMarksInput";
 import {
   QualitySelector,
   type QualitySelectorOption,
@@ -36,6 +37,7 @@ import {
 } from "@/lib/api/quality";
 import { enqueueRevisionItemCreate } from "@/lib/offline/quality-sync";
 import type { LocalQualityPhoto } from "@/types/quality";
+import { normalizeMemberMarks } from "../../../../lib/quality/member-marks";
 
 function clean(value: unknown) {
   return String(value ?? "").trim();
@@ -76,6 +78,7 @@ export default function NewFindingScreen() {
     useState("");
   const [memberId, setMemberId] =
     useState("");
+  const [memberNumbers, setMemberNumbers] = useState<string[]>([]);
   const [finding, setFinding] =
     useState("");
   const [rectification, setRectification] =
@@ -281,7 +284,8 @@ export default function NewFindingScreen() {
         towerSegment:
           member?.towerSegment ?? null,
         memberNumber:
-          member?.memberNumber ?? null,
+          memberNumbers[0] ?? null,
+        memberNumbers,
         drawingNumber:
           member?.drawingNumber ?? null,
         finding: finding.trim(),
@@ -340,6 +344,7 @@ export default function NewFindingScreen() {
         }
         onPress={() => setSelector("issue")}
       />
+      <MemberMarksInput value={memberNumbers} onChange={setMemberNumbers}/>
 
       {issueTypeId === "__other__" ? (
         <>
@@ -385,7 +390,7 @@ export default function NewFindingScreen() {
         required
         photos={beforePhotos}
         onChange={setBeforePhotos}
-        prefix="revision-before" context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", "FLI #": "Pending FLI", Tower: tower?.name, Issue: issue?.name, Member: member?.memberNumber, Segment: member?.towerSegment, Drawing: member?.drawingNumber }}
+        prefix="revision-before" context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", "FLI #": "Pending FLI", Tower: tower?.name, Issue: issue?.name, Member: memberNumbers[0], Members: memberNumbers, Segment: member?.towerSegment, Drawing: member?.drawingNumber }}
       />
 
       <Text style={q.fieldLabel}>
@@ -403,7 +408,7 @@ export default function NewFindingScreen() {
         label="After photos (if rectified now)"
         photos={afterPhotos}
         onChange={setAfterPhotos}
-        prefix="revision-after" context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", "FLI #": "Pending FLI", Tower: tower?.name, Issue: issue?.name, Member: member?.memberNumber, Segment: member?.towerSegment, Drawing: member?.drawingNumber }}
+        prefix="revision-after" context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", "FLI #": "Pending FLI", Tower: tower?.name, Issue: issue?.name, Member: memberNumbers[0], Members: memberNumbers, Segment: member?.towerSegment, Drawing: member?.drawingNumber }}
       />
 
       <Pressable
@@ -428,7 +433,7 @@ export default function NewFindingScreen() {
         onSelect={(option) =>
           selector === "issue"
             ? setIssueTypeId(option.id)
-            : setMemberId(option.id)
+            : (setMemberId(option.id), setMemberNumbers(current=>normalizeMemberMarks([...current, members.find(row=>row.id===option.id)?.memberNumber || ""])))
         }
       />
     </QualityShell>

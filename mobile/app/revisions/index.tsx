@@ -257,7 +257,7 @@ export default function RevisionsScreen() {
         if (
           memberNumber &&
           !(row.findings ?? []).some(
-            (finding) => clean(finding.memberNumber) === memberNumber,
+            (finding) => (finding.memberNumbers || [finding.memberNumber]).includes(memberNumber),
           )
         ) {
           return false;

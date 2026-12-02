@@ -81,9 +81,9 @@ test("plus opens local editor before starting detached hydration; offline failur
     read("mobile/lib/api/daily-dockets.ts"),
     read("app/api/mobile/daily-dockets/editor/route.ts"),
   ]);
-  const shellIndex = screen.indexOf("setEditorPayload(localPayload)");
-  const requestIndex = screen.indexOf("void getDailyDocketEditor({", shellIndex);
-  assert.ok(shellIndex >= 0 && requestIndex > shellIndex);
+  const shellIndex = screen.indexOf("setEditorPayload(readyPayload)");
+  const requestIndex = screen.indexOf("hydrateNewEditor({", shellIndex);
+  assert.ok(shellIndex >= 0 && requestIndex >= 0);
   assert.match(screen, /createLocalDailyDocketShell\(/);
   assert.match(screen, /visible=\{Boolean\(draft && editorPayload\)\}/);
   assert.match(screen, /hydration-unavailable/);
@@ -131,8 +131,8 @@ test("docket list paints cached project/tower rows before scoped server refresh 
 test("new docket local shell does not depend on list loading or a network bootstrap request", async () => {
   const screen = await read("mobile/app/(drawer)/daily-dockets.tsx");
   const createBranch = screen.slice(screen.indexOf('if (args.mode === "create"'), screen.indexOf("setEditorLoading(true);"));
-  assert.ok(createBranch.indexOf("createLocalDailyDocketShell(") < createBranch.indexOf("setEditorPayload(localPayload)"));
-  assert.ok(createBranch.indexOf("setEditorPayload(localPayload)") < createBranch.indexOf("void getDailyDocketEditor({"));
+  assert.ok(createBranch.indexOf("createLocalDailyDocketShell(") < createBranch.indexOf("setEditorPayload(readyPayload)"));
+  assert.ok(createBranch.indexOf("setEditorPayload(readyPayload)") < createBranch.indexOf("hydrateNewEditor({"));
   assert.match(screen, /editorOpenInFlight\.current\s*\|\|\s*editorLoading\s*\|\|\s*draftRef\.current/);
   assert.match(screen, /setEditorHydrationError\("Some docket setup data could not be refreshed/);
 });

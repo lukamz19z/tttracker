@@ -141,6 +141,7 @@ export type QualityRevisionItem = {
   other_issue_text: string | null;
   tower_segment: string | null;
   member_number: string | null;
+  member_numbers?: string[];
   drawing_number: string | null;
   finding: string | null;
   rectification_comment: string | null;

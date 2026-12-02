@@ -4,6 +4,8 @@ import { QualityStatusPill } from "./QualityStatusPill";
 import { qualityStyles as q } from "./QualityShell";
 import type { FieldRow } from "../../../lib/quality/field-list";
 import { operationalDetailSummary, type DetailSchema } from "../../../lib/quality/operational-details";
+import { qualityLegLabel } from "../../../lib/quality/leg";
+import { memberMarksLabel } from "../../../lib/quality/member-marks";
 
 export function FieldFindingCard({ row, locked, onOpen, onActions, onPhotos, issueTypes=[] }: { row: FieldRow; locked: boolean; onOpen: () => void; onActions: () => void; onPhotos: () => void; issueTypes?:{id:string;detail_schema?:DetailSchema|null}[] }) {
   const { item } = row;
@@ -12,7 +14,7 @@ export function FieldFindingCard({ row, locked, onOpen, onActions, onPhotos, iss
   return <Pressable accessibilityRole="button" accessibilityLabel={`${action} ${item.fli_number}, ${row.issueName}`} style={q.card} onPress={onOpen}>
     <View style={q.row}><Text style={[q.cardTitle, q.grow]}>{item.fli_number}</Text><QualityStatusPill value={row.workflow}/></View>
     <Text style={q.cardTitle}>{row.issueName}</Text>
-    <Text style={q.muted}>{[row.source, item.external_reference, row.source==="Punchlist"&&row.section&&row.section!==item.tower_segment?`Source Section ${row.section}`:null, item.tower_segment&&row.section!==item.tower_segment?`Tower Segment ${item.tower_segment}`:item.tower_segment, item.leg && `Leg ${item.leg}`, item.member_number && `Member ${item.member_number}`, (item as typeof item & {drawing_number?:string|null}).drawing_number && `Drawing ${(item as typeof item & {drawing_number?:string|null}).drawing_number}`].filter(Boolean).join(" · ")}</Text>
+    <Text style={q.muted}>{[row.source, item.external_reference, row.source==="Punchlist"&&row.section&&row.section!==item.tower_segment?`Source Section ${row.section}`:null, item.tower_segment&&row.section!==item.tower_segment?`Tower Segment ${item.tower_segment}`:item.tower_segment, qualityLegLabel(item.leg), `Members ${memberMarksLabel(item.member_numbers?.length ? item.member_numbers : item.member_number)}`, (item as typeof item & {drawing_number?:string|null}).drawing_number && `Drawing ${(item as typeof item & {drawing_number?:string|null}).drawing_number}`].filter(Boolean).join(" · ")}</Text>
     <Text numberOfLines={2}>{item.finding}</Text>
     {detailSummary?<Text numberOfLines={1} style={[q.muted,{color:"#1e3a8a",fontWeight:"800"}]}>{detailSummary}</Text>:null}
     {item.pendingSync ? <Text style={q.muted}>{item.pendingAttention ? "Needs attention · tap Retry in Sync status" : "Pending sync · check Sync status for confirmation"}</Text> : null}

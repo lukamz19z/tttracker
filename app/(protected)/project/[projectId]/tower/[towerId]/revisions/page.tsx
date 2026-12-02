@@ -5,6 +5,7 @@ import { qualityJsonResponse } from "@/lib/quality/http-response";
 import { qualityCaptureLabel } from "@/lib/quality/date-time";
 import { uploadBrowserEvidence, emptyCaptureDetails, type CaptureDetails } from "@/lib/quality/browser-evidence";
 import EvidenceCaptureFields from "@/components/quality/EvidenceCaptureFields";
+import { QualityLegCheckboxes } from "@/components/quality/QualityLegCheckboxes";
 import { revisionEvidenceState } from "@/lib/quality/revision-evidence-state";
 import { qualityDisplayName } from "@/lib/quality/display-name";
 import { OperationalDetailEditor } from "@/components/quality/OperationalDetailEditor";
@@ -34,9 +35,12 @@ import { useAccess } from "@/components/access/access-provider";
 import { qualityItemMatches } from "@/lib/quality/punchlist";
 import { buildRevisionStats, keepAvailableOptions, type RevisionStatRow } from "@/lib/quality/revision-stats";
 import { punchlistFilterSection } from "@/lib/quality/punchlist";
+import { normalizeQualityLegAssignment, qualityLegIncludes, qualityLegLabel } from "@/lib/quality/leg";
 import IssueTypeManager from "@/components/quality/IssueTypeManager";
 import RevisionNotificationManager from "@/components/quality/RevisionNotificationManager";
 import TowerMemberFields, { type TowerMaterialMember } from "@/components/quality/TowerMemberFields";
+import { MemberMarksField } from "@/components/quality/MemberMarksField";
+import { memberMarksFromRecord, normalizeMemberMarks } from "@/lib/quality/member-marks";
 import TowerHeader from "@/components/towers/TowerHeader";
 import { createSupabaseBrowser } from "@/lib/supabase";
 
@@ -107,6 +111,7 @@ type RevisionItem = {
   other_issue_text: string | null;
   tower_segment: string | null;
   member_number: string | null;
+  member_numbers?: string[] | null;
   drawing_number: string | null;
   finding: string;
   rectification_comment: string | null;
@@ -161,7 +166,9 @@ type FindingDraft = {
   other_issue_text: string;
   tower_segment: string;
   member_number: string;
+  member_numbers: string[];
   drawing_number: string;
+  leg: string | null;
   finding: string;
   rectification_comment: string;
   operational_details: DetailValues;
@@ -178,7 +185,9 @@ type FindingEdit = {
   other_issue_text: string;
   tower_segment: string;
   member_number: string;
+  member_numbers: string[];
   drawing_number: string;
+  leg: string | null;
   finding: string;
   rectification_comment: string;
   operational_details: DetailValues;
@@ -230,7 +239,9 @@ const BLANK_FINDING: FindingDraft = {
   other_issue_text: "",
   tower_segment: "",
   member_number: "",
+  member_numbers: [],
   drawing_number: "",
+  leg: null,
   finding: "",
   rectification_comment: "",
   operational_details: {},
@@ -295,7 +306,7 @@ export default function TowerRevisionsPage() {
   const [evidenceItem, setEvidenceItem] = useState<RevisionItem | null>(null);
   const { can } = useAccess();
   const [importOpen,setImportOpen]=useState(false);
-  const [itemSearch,setItemSearch]=useState(""),[itemStatus,setItemStatus]=useState("All"),[itemSource,setItemSource]=useState("All"),[itemSection,setItemSection]=useState(""),[itemIssue,setItemIssue]=useState("");
+  const [itemSearch,setItemSearch]=useState(""),[itemStatus,setItemStatus]=useState("All"),[itemSource,setItemSource]=useState("All"),[itemSection,setItemSection]=useState(""),[itemIssue,setItemIssue]=useState(""),[itemLeg,setItemLeg]=useState("");
   const [statsOpen,setStatsOpen]=useState(false);
   const [statsRevisionId,setStatsRevisionId]=useState("");
   const [additionalConfirmed,setAdditionalConfirmed]=useState(false);
@@ -420,11 +431,17 @@ export default function TowerRevisionsPage() {
     if(itemIssue&&!labels.has(itemIssue))labels.set(itemIssue,itemIssue);
     return keepAvailableOptions([...labels].map(([value,label])=>({value,label,count:counts.get(value)||0})).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true})),itemIssue);
   },[towerItems,itemSearch,itemStatus,itemSource,itemSection,itemIssue,issueTypes,issueName]);
+  const legCounts = useMemo(() => {
+    const base=towerItems.filter(item=>qualityItemMatches(item,itemSearch,itemStatus,itemSource) && (!itemSection || punchlistFilterSection(item)===itemSection) && (!itemIssue || (item.issue_type_id || `text:${item.other_issue_text?.trim()||"Other"}`)===itemIssue));
+    const counts:Record<string,number>={A:0,B:0,C:0,D:0,__none__:0};
+    for(const item of base){let assignment:string|null=null;try{assignment=normalizeQualityLegAssignment(item.leg);}catch{continue;}if(!assignment){counts.__none__++;continue;}for(const leg of assignment)counts[leg]++;}
+    return counts;
+  },[towerItems,itemSearch,itemStatus,itemSource,itemSection,itemIssue]);
   const statsRevisionItems = useMemo(() => items.filter(item=>item.tower_id===towerId && item.revision_id===statsRevisionId), [items,towerId,statsRevisionId]);
   const statsRevision = revisions.find(revision=>revision.id===statsRevisionId) || null;
   const revisionStats = useMemo(() => buildRevisionStats(statsRevisionItems, issueTypes), [statsRevisionItems,issueTypes]);
 
-  const itemMatchesFilters = useCallback((item:RevisionItem) => qualityItemMatches(item,itemSearch,itemStatus,itemSource) && (!itemSection || punchlistFilterSection(item)===itemSection) && (!itemIssue || (item.issue_type_id || `text:${item.other_issue_text?.trim()||"Other"}`)===itemIssue),[itemSearch,itemStatus,itemSource,itemSection,itemIssue]);
+  const itemMatchesFilters = useCallback((item:RevisionItem) => qualityItemMatches(item,itemSearch,itemStatus,itemSource) && (!itemSection || punchlistFilterSection(item)===itemSection) && (!itemIssue || (item.issue_type_id || `text:${item.other_issue_text?.trim()||"Other"}`)===itemIssue) && (!itemLeg || (itemLeg==="__none__" ? !item.leg : qualityLegIncludes(item.leg,itemLeg))),[itemSearch,itemStatus,itemSource,itemSection,itemIssue,itemLeg]);
 
   const itemsByRevision = useMemo(() => {
     const map = new Map<string, RevisionItem[]>();
@@ -569,7 +586,8 @@ export default function TowerRevisionsPage() {
           clientMutationId:findingDraft.clientMutationId,
           issueTypeId:isOtherIssue?null:findingDraft.issue_type_id,
           otherIssueText:isOtherIssue?findingDraft.other_issue_text:null,
-          towerSegment:findingDraft.tower_segment,memberNumber:findingDraft.member_number,
+          leg:findingDraft.leg,
+          towerSegment:findingDraft.tower_segment,memberNumber:findingDraft.member_numbers[0] || null,memberNumbers:findingDraft.member_numbers,
           drawingNumber:findingDraft.drawing_number,finding:findingDraft.finding,
           rectificationComment:findingDraft.rectification_comment,
           operationalDetails:findingDraft.operational_details,
@@ -616,7 +634,9 @@ export default function TowerRevisionsPage() {
       other_issue_text: item.other_issue_text || "",
       tower_segment: item.tower_segment || "",
       member_number: item.member_number || "",
+      member_numbers: memberMarksFromRecord(item),
       drawing_number: item.drawing_number || "",
+      leg: item.leg || null,
       finding: item.finding,
       rectification_comment: item.rectification_comment || "",
       operational_details: item.operational_details || {},
@@ -644,7 +664,8 @@ export default function TowerRevisionsPage() {
         method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
           expectedVersion:findingEdit.expectedVersion,clientMutationId:findingEdit.clientMutationId,
           issueTypeId:isOtherIssue?null:findingEdit.issue_type_id,otherIssueText:isOtherIssue?findingEdit.other_issue_text:null,
-          towerSegment:findingEdit.tower_segment,memberNumber:findingEdit.member_number,drawingNumber:findingEdit.drawing_number,
+          leg:findingEdit.leg,
+          towerSegment:findingEdit.tower_segment,memberNumber:findingEdit.member_numbers[0] || null,memberNumbers:findingEdit.member_numbers,drawingNumber:findingEdit.drawing_number,
           finding:findingEdit.finding,rectificationComment:findingEdit.rectification_comment,operationalDetails:findingEdit.operational_details,status:markRectified?"Rectified":findingEdit.status,
         }),
       });
@@ -1020,7 +1041,7 @@ export default function TowerRevisionsPage() {
             </div>
           ) : null}
 
-          <div className="flex flex-wrap gap-2"><input aria-label="Search findings" className="input max-w-xs" placeholder="Search FLI, reference, member, segment, leg" value={itemSearch} onChange={e=>setItemSearch(e.target.value)}/><select aria-label="Filter by status" className="input max-w-40" value={itemStatus} onChange={e=>setItemStatus(e.target.value)}>{["All","Open","Rectified"].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Filter by source" className="input max-w-40" value={itemSource} onChange={e=>setItemSource(e.target.value)}>{["All","Imported","Manual"].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Filter by section" className="input max-w-48" value={itemSection} onChange={e=>setItemSection(e.target.value)}><option value="">All sections</option>{sectionOptions.map(option=><option key={option.value} value={option.value}>{option.label} {option.count}</option>)}</select><select aria-label="Filter by issue type" className="input max-w-48" value={itemIssue} onChange={e=>setItemIssue(e.target.value)}><option value="">All issue types</option>{issueOptions.map(option=><option key={option.value} value={option.value}>{option.label} {option.count}</option>)}</select><button type="button" disabled={!revisions.length} onClick={()=>{setStatsRevisionId([...expanded].find(id=>revisions.some(revision=>revision.id===id)) || revisions[0]?.id || "");setStatsOpen(true);}} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><BarChart3 size={16}/> Stats</button></div>
+          <div className="flex flex-wrap gap-2"><input aria-label="Search findings" className="input max-w-xs" placeholder="Search FLI, reference, member, segment, leg" value={itemSearch} onChange={e=>setItemSearch(e.target.value)}/><select aria-label="Filter by status" className="input max-w-40" value={itemStatus} onChange={e=>setItemStatus(e.target.value)}>{["All","Open","Rectified"].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Filter by source" className="input max-w-40" value={itemSource} onChange={e=>setItemSource(e.target.value)}>{["All","Imported","Manual"].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Filter by leg" className="input max-w-40" value={itemLeg} onChange={e=>setItemLeg(e.target.value)}><option value="">All legs</option><option value="__none__">No Leg Assigned ({legCounts.__none__})</option>{["A","B","C","D"].map(leg=><option key={leg} value={leg}>Leg {leg} ({legCounts[leg]})</option>)}</select><select aria-label="Filter by section" className="input max-w-48" value={itemSection} onChange={e=>setItemSection(e.target.value)}><option value="">All sections</option>{sectionOptions.map(option=><option key={option.value} value={option.value}>{option.label} {option.count}</option>)}</select><select aria-label="Filter by issue type" className="input max-w-48" value={itemIssue} onChange={e=>setItemIssue(e.target.value)}><option value="">All issue types</option>{issueOptions.map(option=><option key={option.value} value={option.value}>{option.label} {option.count}</option>)}</select><button type="button" disabled={!revisions.length} onClick={()=>{setStatsRevisionId([...expanded].find(id=>revisions.some(revision=>revision.id===id)) || revisions[0]?.id || "");setStatsOpen(true);}} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><BarChart3 size={16}/> Stats</button></div>
           {statsOpen?<Modal title="Revision / Rectification Stats" subtitle={`${statsRevision?rectCode(statsRevision):"Select a revision"} · independent of search and list filters.`} onClose={()=>setStatsOpen(false)}><label className="mb-4 block max-w-sm text-xs font-bold text-slate-600">Revision<select className="input mt-1" value={statsRevisionId} onChange={event=>setStatsRevisionId(event.target.value)}>{revisions.map(revision=><option key={revision.id} value={revision.id}>{rectCode(revision)}</option>)}</select></label><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4"><Stat label="Total issues" value={revisionStats.total}/><Stat label="Open" value={revisionStats.open} tone="rose"/><Stat label="Completed" value={revisionStats.completed} tone="green"/><Stat label="Most common issue" value={revisionStats.mostCommonIssue?`${revisionStats.mostCommonIssue.label} · ${formatStatPercent(revisionStats.mostCommonIssue.percent)}`:"—"}/></div><div className="mt-5 grid gap-6 md:grid-cols-2"><StatsTable title="Issue type" rows={revisionStats.issueTypes} total={revisionStats.total}/><StatsTable title="Tower section" rows={revisionStats.sections} total={revisionStats.total}/><StatsTable title="Status" rows={revisionStats.statuses} total={revisionStats.total}/></div></Modal>:null}
           {revisions.map((revision) => {
             const revisionItems = itemsByRevision.get(revision.id) ?? [];
@@ -1100,9 +1121,9 @@ export default function TowerRevisionsPage() {
                                 <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-black text-blue-700">{fliCode(item)}</span>{item.source_type==="punchlist"?<span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs">Punchlist</span>:null}{item.external_reference?<span className="text-xs text-slate-500">{item.external_reference}</span>:null}<span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${itemStatusClasses(item.status)}`}>{item.status}</span>{item.status === "Open" ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${complete.state === "complete" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{complete.label}</span> : null}<span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px]">{complete.state === "complete"?"Photos Complete":"Photos Incomplete"}</span></div>
                                 <div className="mt-1 font-bold text-slate-900">{issueName(item.issue_type_id,item.other_issue_text)}</div>
                                 {item.source_type==="punchlist"?<div className="mt-1 flex flex-wrap gap-3 text-xs text-slate-500"><span>Inspector: {item.inspector_name || "Not supplied"}</span>{item.source_date?<span>Source Date: {sourceDateDisplay(item.source_date)}</span>:null}<span>Imported By: {qualityDisplayName(item.imported_by_label)}</span></div>:null}
-                                <div className="mt-2 grid gap-1 text-xs text-slate-500 sm:grid-cols-3">{item.source_type==="punchlist"&&typeof item.source_payload?.sourceSection==="string"?<span>Source Section: <b className="text-slate-700">{item.source_payload.sourceSection}</b></span>:null}<span>Tower Segment: <b className="text-slate-700">{item.tower_segment || "-"}</b></span><span>Member: <b className="text-slate-700">{item.member_number || "-"}</b></span><span>Drawing: <b className="text-slate-700">{item.drawing_number || "-"}</b></span></div>
+                                <div className="mt-2 grid gap-1 text-xs text-slate-500 sm:grid-cols-3">{item.source_type==="punchlist"&&typeof item.source_payload?.sourceSection==="string"?<span>Source Section: <b className="text-slate-700">{item.source_payload.sourceSection}</b></span>:null}<span>Tower Segment: <b className="text-slate-700">{item.tower_segment || "-"}</b></span><span>Members: <b className="text-slate-700">{memberMarksFromRecord(item).join(", ") || "Not Assigned"}</b></span><span>Drawing: <b className="text-slate-700">{item.drawing_number || "-"}</b></span></div>
                                 {populatedDetailEntries(issueTypes.find(type=>type.id===item.issue_type_id)?.detail_schema,item.operational_details).length?<div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">{populatedDetailEntries(issueTypes.find(type=>type.id===item.issue_type_id)?.detail_schema,item.operational_details).map(entry=><span key={entry.key}>{entry.label}: <b className="text-slate-800">{entry.value}</b></span>)}</div>:null}
-                                <div className="mt-3 grid gap-3 lg:grid-cols-2"><div><div className="text-[10px] font-black uppercase tracking-wide text-slate-400">Client Finding</div><div className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{[item.assigned_flag && `Flag: ${item.assigned_flag}`, item.leg && `Leg ${item.leg}`, item.finding || "No additional client comment."].filter(Boolean).join(" / ")}</div></div><div><div className="text-[10px] font-black uppercase tracking-wide text-slate-400">Rectification Comment</div><div className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{item.rectification_comment || "No additional rectification comment."}</div></div></div>
+                                <div className="mt-3 grid gap-3 lg:grid-cols-2"><div><div className="text-[10px] font-black uppercase tracking-wide text-slate-400">Client Finding</div><div className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{[item.assigned_flag && `Flag: ${item.assigned_flag}`, qualityLegLabel(item.leg), item.finding || "No additional client comment."].filter(Boolean).join(" / ")}</div></div><div><div className="text-[10px] font-black uppercase tracking-wide text-slate-400">Rectification Comment</div><div className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{item.rectification_comment || "No additional rectification comment."}</div></div></div>
                                 <div className="mt-3 flex flex-wrap gap-3 text-xs"><span>Before: {beforeCount}</span><span>After: {afterCount}</span></div>
                               </div>
                               <div className="flex shrink-0 gap-2"><button type="button" onClick={() => void openEvidence(item)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-bold text-slate-700"><Camera size={14} /> Add Evidence</button><button type="button" onClick={() => editFinding(item)} className="rounded-lg border border-slate-200 p-2 text-slate-600"><Pencil size={14} /></button></div>
@@ -1217,6 +1238,7 @@ export default function TowerRevisionsPage() {
                     ? {
                         ...current,
                         member_number: member.mark_no,
+                        member_numbers: normalizeMemberMarks([...current.member_numbers, member.mark_no]),
                         tower_segment:
                           member.tower_segment || current.tower_segment,
                         drawing_number: member.drawing_number || "",
@@ -1225,7 +1247,9 @@ export default function TowerRevisionsPage() {
                 )
               }
             />
+            <div className="md:col-span-2"><MemberMarksField value={findingDraft.member_numbers} onChange={member_numbers=>setFindingDraft(current=>current?{...current,member_numbers}:current)}/></div>
             <Field label="Drawing"><input value={findingDraft.drawing_number} onChange={(event) => setFindingDraft((current) => current ? { ...current, drawing_number: event.target.value } : current)} placeholder="Optional" className="input" /></Field>
+            <QualityLegCheckboxes value={findingDraft.leg} onChange={leg=>setFindingDraft(current=>current?{...current,leg}:current)}/>
           </div>
           <div className="mt-3 grid gap-3 lg:grid-cols-2"><Field label="Client finding (optional)"><textarea rows={5} value={findingDraft.finding} onChange={(event) => setFindingDraft((current) => current ? { ...current, finding: event.target.value } : current)} placeholder="What was flagged during the inspection?" className="input" /></Field><Field label="Rectification / Action Taken (optional)"><textarea rows={5} value={findingDraft.rectification_comment} onChange={(event) => setFindingDraft((current) => current ? { ...current, rectification_comment: event.target.value } : current)} placeholder="What was changed / rectified? Can be added later." className="input" /></Field></div>
           <div className="mt-3 grid gap-3 lg:grid-cols-2"><PhotoChooser label="Before photo(s)" help="Evidence of the client finding before rectification." files={findingDraft.beforeFiles} onChange={(selected) => setFindingDraft((current) => current ? { ...current, beforeFiles: selected } : current)} /><PhotoChooser label="After photo(s)" help="Evidence after BC rectification. Can be added later." files={findingDraft.afterFiles} onChange={(selected) => setFindingDraft((current) => current ? { ...current, afterFiles: selected } : current)} /></div>
@@ -1279,6 +1303,7 @@ export default function TowerRevisionsPage() {
                     ? {
                         ...current,
                         member_number: member.mark_no,
+                        member_numbers: normalizeMemberMarks([...current.member_numbers, member.mark_no]),
                         tower_segment:
                           member.tower_segment || current.tower_segment,
                         drawing_number: member.drawing_number || "",
@@ -1287,7 +1312,9 @@ export default function TowerRevisionsPage() {
                 )
               }
             />
+            <div className="md:col-span-2"><MemberMarksField value={findingEdit.member_numbers} onChange={member_numbers=>setFindingEdit(current=>current?{...current,member_numbers}:current)}/></div>
             <div className="md:col-span-2"><Field label="Drawing"><input value={findingEdit.drawing_number} onChange={(event) => setFindingEdit((current) => current ? { ...current, drawing_number: event.target.value } : current)} className="input" /></Field></div>
+            <div className="md:col-span-2"><QualityLegCheckboxes value={findingEdit.leg} onChange={leg=>setFindingEdit(current=>current?{...current,leg}:current)}/></div>
             <div className="md:col-span-2"><Field label="Client finding (optional)"><textarea rows={4} value={findingEdit.finding} onChange={(event) => setFindingEdit((current) => current ? { ...current, finding: event.target.value } : current)} className="input" /></Field></div>
             <div className="md:col-span-2"><Field label="Rectification / Action Taken (optional)"><textarea rows={4} value={findingEdit.rectification_comment} onChange={(event) => setFindingEdit((current) => current ? { ...current, rectification_comment: event.target.value } : current)} className="input" /></Field></div>
           </div>

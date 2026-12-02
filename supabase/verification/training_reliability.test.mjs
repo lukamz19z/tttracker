@@ -162,7 +162,7 @@ before(async () => {
   await db.exec(read('20261013161000_training_draft_retry_metadata.sql'));
   await db.exec(read('20261013162000_training_approval_retry.sql'));
   await db.exec(read('20261013163000_training_retry_audit.sql'));
-  await db.exec(read('20261013164000_training_upload_audit_code_safety.sql'));
+  await db.exec(read('20261013165000_training_upload_audit_code_safety.sql'));
   await db.exec(read('20261013164000_training_record_management_matrix.sql'));
   await db.exec(read('20261013180000_training_linked_review_group.sql'));
   await db.exec(read('20261013190000_training_type_owned_options.sql'));

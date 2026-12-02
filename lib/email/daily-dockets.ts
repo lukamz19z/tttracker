@@ -13,6 +13,7 @@ type SendDailyDocketEmailOptions = {
   html: string;
   text?: string;
   attachments?: EmailAttachment[];
+  idempotencyKey?: string;
 };
 
 function getResendClient() {
@@ -52,6 +53,7 @@ export async function sendDailyDocketEmail({
   html,
   text,
   attachments = [],
+  idempotencyKey,
 }: SendDailyDocketEmailOptions) {
   const resend = getResendClient();
   const from = getSender();
@@ -80,7 +82,7 @@ export async function sendDailyDocketEmail({
             contentType: attachment.contentType,
           }))
         : undefined,
-  });
+  }, idempotencyKey ? { idempotencyKey } : undefined);
 
   if (error) {
     throw new Error(`Resend email failed: ${error.message}`);

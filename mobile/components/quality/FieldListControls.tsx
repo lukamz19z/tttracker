@@ -10,7 +10,7 @@ export function FieldListControls({rows,state,onChange,sections,issueTypes,onSta
   const [picker,setPicker]=useState<string|null>(null);
   const facets=useMemo(()=>{
     const sectionOptions=[...new Set([...sections,...rows.map(row=>row.section)])].filter(Boolean).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-    const legOptions=[...new Set(rows.map(row=>normalizeQualityLeg(row.item.leg)).filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+    const legOptions=["A","B","C","D"];
     const types=new Map(issueTypes.map(type=>[type.id,type.name]));for(const row of rows)if(!types.has(row.defectType))types.set(row.defectType,row.issueName);
     const assignments=[...new Set(rows.map(row=>row.assignment))].filter(Boolean).sort();
     return [
@@ -20,7 +20,7 @@ export function FieldListControls({rows,state,onChange,sections,issueTypes,onSta
       {key:"defectType" as const,label:"Defect type",options:[{value:"",label:"All types"},...[...types].map(([value,label])=>({value,label}))]},
       {key:"source" as const,label:"Source",options:[{value:"",label:"All sources"},...["Punchlist","Manual"].map(value=>({value,label:value}))]},
       ...(assignments.length?[{key:"assignment" as const,label:"Assignment",options:[{value:"",label:"All assignments"},{value:"__unassigned__",label:"Unassigned"},...assignments.map(value=>({value,label:value.includes("@")?"Assigned":value}))]}]:[]),
-    ].map(facet=>{const base=filterFieldRows(rows,{...state,[facet.key]:facet.key==="status"?"All":""});const counts=new Map<string,number>();for(const row of base){const value=facet.key==="status"?row.workflow:facet.key==="assignment"?row.assignment||"__unassigned__":facet.key==="leg"?row.leg||NO_LEG_FILTER:row[facet.key];counts.set(value,(counts.get(value)||0)+1);}const selected=state[facet.key];return{...facet,options:keepAvailableOptions(facet.options.map(option=>({...option,count:!option.value||option.value==="All"?base.length:counts.get(option.value)||0})),selected)};});
+    ].map(facet=>{const base=filterFieldRows(rows,{...state,[facet.key]:facet.key==="status"?"All":""});const counts=new Map<string,number>();for(const row of base){if(facet.key==="leg"){if(!row.leg)counts.set(NO_LEG_FILTER,(counts.get(NO_LEG_FILTER)||0)+1);else for(const leg of row.leg)counts.set(leg,(counts.get(leg)||0)+1);continue;}const value=facet.key==="status"?row.workflow:facet.key==="assignment"?row.assignment||"__unassigned__":row[facet.key];counts.set(value,(counts.get(value)||0)+1);}const selected=state[facet.key];return{...facet,options:keepAvailableOptions(facet.options.map(option=>({...option,count:!option.value||option.value==="All"?base.length:counts.get(option.value)||0})),selected)};});
   },[rows,state,sections,issueTypes]);
   const active=[state.section,state.leg===NO_LEG_FILTER?"No Leg Assigned":state.leg?(/^[A-Z]$/.test(normalizeQualityLeg(state.leg))?`Leg ${normalizeQualityLeg(state.leg)}`:state.leg):"",issueTypes.find(type=>type.id===state.defectType)?.name,state.status!=="All"?state.status:"",state.source,state.assignment?"Assignment":""].filter(Boolean).join(" · ");
   const chip={minHeight:38,borderRadius:19,paddingHorizontal:8,paddingVertical:4} as const;

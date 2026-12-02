@@ -757,14 +757,8 @@ export async function GET(request: Request) {
     }
 
     currentPhase = "configuration_queries";
-    const [
-      projectResult,
-      towersResult,
-      crewsResult,
-      employeesResult,
-      issueTypesResult,
-      defectsResult,
-    ] = await Promise.all([
+    const setupFailures: string[] = [];
+    const setupResults = await Promise.allSettled([
       service
         .from("projects")
         .select("id,name,project_number")
@@ -806,6 +800,24 @@ export async function GET(request: Request) {
           ascending: false,
         }),
     ]);
+    const resourceNames = ["project", "towers", "crews", "employees", "defectIssueTypes", "towerDefects"];
+    const resource = (index: number) => {
+      const result = setupResults[index];
+      const validData = result.status === "fulfilled" && !result.value.error &&
+        (index === 0 || Array.isArray(result.value.data));
+      if (validData) return result.value;
+      const error = result.status === "rejected" ? result.reason : result.value.error || new Error("Invalid setup response");
+      const name = resourceNames[index];
+      setupFailures.push(name);
+      if (process.env.NODE_ENV === "development") console.warn("[docket-open] setup-resource-failed", { trace, projectId, towerId, resource: name, error: error instanceof Error ? error.message : String(error) });
+      return { data: null, error };
+    };
+    const projectResult = resource(0);
+    const towersResult = resource(1) as { data: any[] | null; error: any };
+    const crewsResult = resource(2) as { data: any[] | null; error: any };
+    const employeesResult = resource(3) as { data: any[] | null; error: any };
+    const issueTypesResult = resource(4);
+    const defectsResult = resource(5);
     logPhase("configuration_queries");
 
     if (projectResult.error) {
@@ -820,12 +832,7 @@ export async function GET(request: Request) {
     if (towersResult.error) {
       throw new Error(towersResult.error.message);
     }
-    if (crewsResult.error) {
-      throw new Error(crewsResult.error.message);
-    }
-    if (employeesResult.error) {
-      throw new Error(employeesResult.error.message);
-    }
+    // Crew and people failures must not discard the rest of a usable editor.
 
     const towers = towersResult.data ?? [];
     const tower = towers.find(
@@ -843,17 +850,19 @@ export async function GET(request: Request) {
     }
 
     currentPhase = "previous_progress";
-    const currentContext = await mobileProgressContext(service, projectId, towers);
+    const currentContext = await mobileProgressContext(service, projectId, towers).catch((error: unknown) => {
+      if (docketId || copyPrevious) throw error;
+      setupFailures.push("previousProgress");
+      if (process.env.NODE_ENV === "development") console.warn("[docket-open] setup-resource-failed", { trace, projectId, towerId, resource: "previousProgress", error: error instanceof Error ? error.message : String(error) });
+      return { resolved: new Map(), dockets: [], productivityTowers: [] };
+    });
     logPhase("previous_progress");
     const previousDate = currentContext.resolved.get(towerId)?.latestDocketDate || null;
     const recommendedDate = recommendedDocketDate(previousDate, today);
     if (!docketId && !clean(url.searchParams.get("docketDate"))) docketDate = recommendedDate;
 
     currentPhase = "materials_context";
-    const [
-      outstandingMaterials,
-      bundleTransferContext,
-    ] = await Promise.all([
+    const materialResults = await Promise.allSettled([
       loadOutstandingMobileMaterialIssues(
         service,
         towerId,
@@ -867,6 +876,16 @@ export async function GET(request: Request) {
         docketDate,
       }),
     ]);
+    const materialValue = <T,>(index: number, name: string, fallback: T): T => {
+      const result = materialResults[index];
+      if (result.status === "fulfilled") return result.value as T;
+      if (docketId || copyPrevious) throw result.reason;
+      setupFailures.push(name);
+      if (process.env.NODE_ENV === "development") console.warn("[docket-open] setup-resource-failed", { trace, projectId, towerId, resource: name, error: result.reason instanceof Error ? result.reason.message : String(result.reason) });
+      return fallback;
+    };
+    const outstandingMaterials = materialValue(0, "outstandingMaterials", [] as Awaited<ReturnType<typeof loadOutstandingMobileMaterialIssues>>);
+    const bundleTransferContext = materialValue(1, "bundleTransfers", { activeBundleTransfers: [], bundleReplacementStatus: [] } as Awaited<ReturnType<typeof loadMobileBundleTransferContext>>);
     logPhase("materials_context");
 
     let sourceDocket: any = null;
@@ -996,7 +1015,12 @@ export async function GET(request: Request) {
     };
 
     currentPhase = "progress_baseline";
-    const baseline = await mobileProgressContext(service, projectId, towers, { excludeDocketId: docketId || undefined, throughDate: docketDate });
+    const baseline = await mobileProgressContext(service, projectId, towers, { excludeDocketId: docketId || undefined, throughDate: docketDate }).catch((error: unknown) => {
+      if (docketId || copyPrevious) throw error;
+      setupFailures.push("progressBaseline");
+      if (process.env.NODE_ENV === "development") console.warn("[docket-open] setup-resource-failed", { trace, projectId, towerId, resource: "progressBaseline", error: error instanceof Error ? error.message : String(error) });
+      return { resolved: new Map(), dockets: [], productivityTowers: [] };
+    });
     logPhase("progress_baseline");
     if (!sourceDocket) {
       const progress = baseline.resolved.get(towerId);
@@ -1021,6 +1045,7 @@ export async function GET(request: Request) {
       ).filter(
         (row: any) => row.active !== false,
       ),
+      setupFailures,
       identity,
       draft,
 

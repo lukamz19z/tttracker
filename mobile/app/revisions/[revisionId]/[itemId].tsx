@@ -3,9 +3,13 @@ import { QualitySelector } from "@/components/quality/QualitySelector";
 import { validateDetailValues, EMPTY_DETAIL_SCHEMA, operationalDetailSummary, type DetailValues } from "../../../../lib/quality/operational-details";
 import { findingReadiness } from "../../../../lib/quality/finding-readiness";
 import { sourceDateDisplay } from "../../../../lib/quality/punchlist-import-values";
+import { qualityLegLabel } from "../../../../lib/quality/leg";
+import { QualityLegField } from "@/components/quality/QualityLegField";
 import { qualityDisplayName } from "../../../../lib/quality/display-name";
 import { QualityEvidenceGallery } from "@/components/quality/QualityEvidenceGallery";
 import { RevisionMemberFields } from "@/components/quality/RevisionMemberFields";
+import { MemberMarksInput } from "@/components/quality/MemberMarksInput";
+import { memberMarksFromRecord, memberMarksLabel, normalizeMemberMarks } from "../../../../lib/quality/member-marks";
 import { router, type Href, useLocalSearchParams } from "expo-router";
 import {
   useEffect,
@@ -151,7 +155,9 @@ export default function RevisionItemScreen() {
   const [comment, setComment] = useState("");
   const [towerSegment,setTowerSegment]=useState("");
   const [memberNumber,setMemberNumber]=useState("");
+  const [memberNumbers,setMemberNumbers]=useState<string[]>([]);
   const [drawingNumber,setDrawingNumber]=useState("");
+  const [leg,setLeg]=useState<string|null>(null);
   const [memberCatalog,setMemberCatalog]=useState<QualityMemberCatalogRow[]>([]);
   const [operationalDetails, setOperationalDetails] = useState<DetailValues>({});
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
@@ -183,8 +189,9 @@ export default function RevisionItemScreen() {
       setEditVersion(pending?.expectedVersion ?? item.record_version);
       setOperationalDetails(pending?.operationalDetails ?? item.operational_details ?? {});
       setSelectedIssueId(pending?.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId);
+      setLeg(pending?.leg === undefined ? item.leg ?? null : pending.leg ?? null);
       setComment(pending?.rectificationComment ?? item.rectification_comment ?? "");
-      setTowerSegment(item.tower_segment||"");setMemberNumber(item.member_number||"");setDrawingNumber(item.drawing_number||"");
+      setTowerSegment(item.tower_segment||"");setMemberNumber(item.member_number||"");setMemberNumbers(pending?.memberNumbers || memberMarksFromRecord(item));setDrawingNumber(item.drawing_number||"");
       setBeforePhotos(pending?.beforePhotos || []);
       setAfterPhotos(pending?.afterPhotos || []);
       setEditLoaded(true);
@@ -241,8 +248,10 @@ export default function RevisionItemScreen() {
         expectedVersion: editVersion,
         projectId: revision!.project_id,
         towerId: revision!.tower_id,
+        leg,
         towerSegment:towerSegment.trim()||null,
         memberNumber:memberNumber.trim()||null,
+        memberNumbers,
         drawingNumber:drawingNumber.trim()||null,
         rectificationComment: comment.trim(),
         status: markRectified ? "Rectified" : item!.status,
@@ -325,10 +334,8 @@ export default function RevisionItemScreen() {
         <Text style={q.muted}>
           {[
             towerSegment || item.tower_segment,
-            item.leg ? `Leg ${item.leg}` : "",
-            (memberNumber || item.member_number)
-              ? `Member ${memberNumber || item.member_number}`
-              : "",
+            qualityLegLabel(editLoaded ? leg : item.leg),
+            `Members: ${memberMarksLabel(memberNumbers.length ? memberNumbers : memberMarksFromRecord(item))}`,
             (drawingNumber || item.drawing_number)
               ? `Drawing ${drawingNumber || item.drawing_number}`
               : "",
@@ -337,7 +344,9 @@ export default function RevisionItemScreen() {
             .join(" · ") ||
             "No section or leg reference"}
         </Text>
-        {!locked?<RevisionMemberFields members={memberCatalog} segment={towerSegment} memberNumber={memberNumber} drawingNumber={drawingNumber} onSegmentChange={(segment,keep)=>{dirty.current=true;setTowerSegment(segment);if(!keep){setMemberNumber("");setDrawingNumber("");}}} onSelectMember={member=>{dirty.current=true;setTowerSegment(member.towerSegment||towerSegment);setMemberNumber(member.memberNumber);setDrawingNumber(member.drawingNumber||"");}}/>:null}
+        {!locked?<RevisionMemberFields members={memberCatalog} segment={towerSegment} memberNumber={memberNumber} drawingNumber={drawingNumber} onSegmentChange={(segment,keep)=>{dirty.current=true;setTowerSegment(segment);if(!keep){setMemberNumber("");setDrawingNumber("");}}} onSelectMember={member=>{dirty.current=true;setTowerSegment(member.towerSegment||towerSegment);setMemberNumber(member.memberNumber);setMemberNumbers(current=>normalizeMemberMarks([...current,member.memberNumber]));setDrawingNumber(member.drawingNumber||"");}}/>:null}
+        {!locked?<MemberMarksInput value={memberNumbers} onChange={value=>{dirty.current=true;setMemberNumbers(value);}}/>:null}
+        {!locked?<QualityLegField value={leg} onChange={value=>{dirty.current=true;setLeg(value);}}/>:null}
         {operationalDetailSummary(selectedIssue?.detail_schema||issue?.detail_schema,operationalDetails)?<Text style={[q.cardTitle,{fontSize:13,color:"#1e3a8a"}]}>{operationalDetailSummary(selectedIssue?.detail_schema||issue?.detail_schema,operationalDetails)}</Text>:null}
         <Text style={q.fieldLabel}>Defect type</Text>
         <Pressable disabled={locked} style={[q.select,{minHeight:40,padding:9}]} onPress={()=>setIssuePickerOpen(true)}><Text style={q.selectText}>{selectedIssue?.name||item.other_issue_text||"Select defect type"}</Text></Pressable>
@@ -364,13 +373,13 @@ export default function RevisionItemScreen() {
           style={[q.input, styles.textarea]}
         />
 
-        {!locked ? <QualityPhotoPicker label="Add extra Before photos" photos={beforePhotos} onChange={value=>{dirty.current=true;setBeforePhotos(value);}} prefix="revision-before" context={{ Revision: revision.revision_number || revision.fli_number, Tower: tower?.name, "FLI #": item.fli_number, Issue: selectedIssue?.name || item.other_issue_text, Segment: towerSegment||item.tower_segment, Member: memberNumber||item.member_number, Drawing: drawingNumber||item.drawing_number }} /> : null}
+        {!locked ? <QualityPhotoPicker label="Add extra Before photos" photos={beforePhotos} onChange={value=>{dirty.current=true;setBeforePhotos(value);}} prefix="revision-before" context={{ Revision: revision.revision_number || revision.fli_number, Tower: tower?.name, "FLI #": item.fli_number, Issue: selectedIssue?.name || item.other_issue_text, Leg:editLoaded?leg:item.leg, Segment: towerSegment||item.tower_segment, Member: memberNumber||item.member_number, Members: memberNumbers, Drawing: drawingNumber||item.drawing_number }} /> : null}
         {!locked ? <QualityPhotoPicker
           label="Add after photos"
           photos={afterPhotos}
           onChange={value=>{dirty.current=true;setAfterPhotos(value);}}
           prefix="revision-after"
-          context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", Tower: tower?.name, "FLI #": item.fli_number || "Pending FLI", Flag: item.assigned_flag, Leg: item.leg, Issue: issue?.name || item.other_issue_text, Segment: towerSegment||item.tower_segment, Member: memberNumber||item.member_number, Drawing: drawingNumber||item.drawing_number }}
+          context={{ Revision: revision.revision_number || revision.fli_number || "Pending RECT", Tower: tower?.name, "FLI #": item.fli_number || "Pending FLI", Flag: item.assigned_flag, Leg: editLoaded?leg:item.leg, Issue: issue?.name || item.other_issue_text, Segment: towerSegment||item.tower_segment, Member: memberNumber||item.member_number, Members: memberNumbers, Drawing: drawingNumber||item.drawing_number }}
         /> : null}
 
         <Pressable disabled={saving || locked} style={[q.primary, (saving || locked) && {opacity:0.5}]} onPress={()=>void rectify(false)}><Text style={q.primaryText}>Save Only</Text></Pressable>

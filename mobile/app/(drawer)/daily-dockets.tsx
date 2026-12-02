@@ -27,6 +27,7 @@ import {
 
 import { PermissionScreen } from "@/components/common/PermissionScreen";
 import { DailyDocketEditorFoundation } from "@/components/dockets/DailyDocketEditorFoundation";
+import { ApiRequestError } from "@/lib/api/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAccess } from "@/lib/access";
 import {
@@ -47,6 +48,7 @@ import { reconcileDailyDocketSubmissionStatus } from "@/lib/dockets/submission-s
 import { createClientUuid } from "@/lib/client-id";
 import { createBlankDailyDocketDraft } from "@/lib/dockets/constants";
 import { createLocalDailyDocketShell, mergeNewDailyDocketHydration } from "@/lib/dockets/local-editor-shell";
+import { applyDocketSetupCache, docketResourceState, docketSetupCacheKey, mergeDocketSetupCaches, updatedDocketSetupCache, validDocketSetupCache, withDocketSetupTimeout, type DocketResourceState, type DocketSetupCache } from "@/lib/dockets/setup-cache";
 import { applyPreviousDocketSnapshot, COPYABLE_DOCKET_FIELDS } from "@/lib/dockets/copy-previous";
 import type { CopyPreviousResponse } from "@/lib/dockets/copy-previous";
 import { MOBILE_DOCKET_DEFAULTS, recommendedDocketDate } from "../../../lib/dockets/mobile-defaults";
@@ -363,8 +365,19 @@ export default function DailyDocketScreen() {
   const [listRefreshError, setListRefreshError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [editorLoading, setEditorLoading] = useState(false);
-  const [editorSupplementaryLoading, setEditorSupplementaryLoading] = useState(false);
   const [editorHydrationError, setEditorHydrationError] = useState("");
+  const [setupLoad, setSetupLoad] = useState<{
+    cache: boolean;
+    network: boolean;
+    retrying: boolean;
+    crews: DocketResourceState;
+    people: DocketResourceState;
+    crewsSuccessful: boolean;
+    peopleSuccessful: boolean;
+  }>({ cache: false, network: false, retrying: false, crews: "unavailable", people: "unavailable", crewsSuccessful: false, peopleSuccessful: false });
+  useEffect(() => {
+    if (__DEV__) console.debug("[docket-open] setup-loading-transition", setupLoad);
+  }, [setupLoad]);
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submissionInFlight = useRef(false);
@@ -378,12 +391,15 @@ export default function DailyDocketScreen() {
   const draftRef = useRef<DailyDocketDraft | null>(null);
   const editorPayloadRef = useRef<DailyDocketEditorPayload | null>(null);
   const editorHydrationCache = useRef(new Map<string, DailyDocketEditorPayload>());
+  const editorSetupCache = useRef(new Map<string, DocketSetupCache>());
   const editorEditedFields = useRef<Set<keyof DailyDocketDraft>>(new Set());
   const [step, setStep] = useState<DailyDocketStep>("setup");
 
   const directRouteHandled = useRef(false);
   const editorOpenInFlight = useRef(false);
   const editorOpenGeneration = useRef(0);
+  const setupRefreshInFlight = useRef<number | null>(null);
+  useEffect(() => () => { editorOpenGeneration.current += 1; }, []);
   const copyPreviousInFlight = useRef(false);
   const previousSnapshotCache = useRef(new Map<string, CopyPreviousResponse>());
   const listGeneration = useRef(0);
@@ -529,6 +545,74 @@ export default function DailyDocketScreen() {
     void loadList();
   }, [loadList, projectId]);
 
+  const hydrateNewEditor = useCallback(async (input: { projectId: string; towerId: string; userId: string; generation: number; startedAt: number; retrying?: boolean }) => {
+    if (setupRefreshInFlight.current === input.generation) return;
+    setupRefreshInFlight.current = input.generation;
+    setEditorHydrationError("");
+    setSetupLoad(previous => ({
+      ...previous,
+      network: true,
+      retrying: Boolean(input.retrying),
+      crews: previous.crewsSuccessful ? previous.crews : "loading",
+      people: previous.peopleSuccessful ? previous.people : "loading",
+    }));
+    if (__DEV__) console.info("[docket-open] editor-fetch-start", { projectId: input.projectId, towerId: input.towerId, retrying: Boolean(input.retrying) });
+    const controller = new AbortController();
+    try {
+      const hydrated = await withDocketSetupTimeout(
+        getDailyDocketEditor({ projectId: input.projectId, towerId: input.towerId, signal: controller.signal }),
+        20_000,
+        "editor fetch",
+        () => controller.abort(),
+      );
+      if (input.generation !== editorOpenGeneration.current) return;
+      const currentDraft = draftRef.current;
+      const currentPayload = editorPayloadRef.current;
+      if (!currentDraft || !currentPayload) return;
+      const merged = mergeNewDailyDocketHydration({
+        currentPayload, currentDraft, hydrated, editedFields: editorEditedFields.current,
+        expectedDocketId: currentDraft.docketId || "",
+      });
+      if (!merged) return;
+      const nextSetup = updatedDocketSetupCache(editorSetupCache.current.get(input.projectId) || null, hydrated);
+      editorSetupCache.current.set(input.projectId, nextSetup);
+      void AsyncStorage.setItem(docketSetupCacheKey(input.userId, input.projectId), JSON.stringify(nextSetup)).catch(error => {
+        if (__DEV__) console.warn("[docket-open] setup-cache-write-failed", { category: error instanceof Error ? error.name : "unknown" });
+      });
+      draftRef.current = merged.draft;
+      editorPayloadRef.current = merged.payload;
+      editorHydrationCache.current.set(input.projectId, merged.payload);
+      setDraft(merged.draft);
+      setEditorPayload(merged.payload);
+      setSetupLoad(previous => ({
+        ...previous,
+        crewsSuccessful: Array.isArray(nextSetup.crews),
+        peopleSuccessful: Array.isArray(nextSetup.employees),
+        crews: docketResourceState(merged.payload.crews, Array.isArray(nextSetup.crews), false),
+        people: docketResourceState(merged.payload.employees, Array.isArray(nextSetup.employees), false),
+      }));
+      const failures = hydrated.setupFailures || [];
+      setEditorHydrationError(failures.length ? "Some docket setup data could not be refreshed. Saved data remains available; retry when online." : "");
+      if (__DEV__) console.info("[docket-open] hydration", { elapsedMs: Date.now() - input.startedAt, crews: merged.payload.crews.length, personnel: merged.payload.employees.length, crewStatus: failures.includes("crews") ? "failed" : "success", peopleStatus: failures.includes("employees") ? "failed" : "success", failures });
+    } catch (error) {
+      if (input.generation !== editorOpenGeneration.current) return;
+      setEditorHydrationError("Some docket setup data could not be refreshed. Your blank draft is still open; you can continue entering information.");
+      if (__DEV__) console.warn("[docket-open] hydration-unavailable", { elapsedMs: Date.now() - input.startedAt, request: "/api/mobile/daily-dockets/editor", httpStatus: error instanceof ApiRequestError ? error.status : null, responseReceived: error instanceof ApiRequestError, category: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : String(error), crewStatus: "failed", peopleStatus: "failed" });
+    } finally {
+      if (setupRefreshInFlight.current === input.generation) setupRefreshInFlight.current = null;
+      if (input.generation === editorOpenGeneration.current) {
+        setSetupLoad(previous => ({
+          ...previous,
+          network: false,
+          retrying: false,
+          crews: docketResourceState(editorPayloadRef.current?.crews || [], previous.crewsSuccessful, false),
+          people: docketResourceState(editorPayloadRef.current?.employees || [], previous.peopleSuccessful, false),
+        }));
+        if (__DEV__) console.info("[docket-open] editor-fetch-end", { elapsedMs: Date.now() - input.startedAt, projectId: input.projectId });
+      }
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     setRefreshing(true);
     await loadList(true);
@@ -592,6 +676,10 @@ export default function DailyDocketScreen() {
             createBlankDraft: createBlankDailyDocketDraft,
           });
           const cachedPayload = editorHydrationCache.current.get(projectId);
+          const cachedSetup = editorSetupCache.current.get(projectId) || (cachedPayload
+            ? updatedDocketSetupCache(null, cachedPayload)
+            : null);
+          if (cachedSetup) editorSetupCache.current.set(projectId, cachedSetup);
           const localTowers = towers.map((row) => ({
             id: row.id,
             project_id: row.project_id,
@@ -616,56 +704,71 @@ export default function DailyDocketScreen() {
             activeBundleTransfers: cachedPayload.activeBundleTransfers,
             bundleReplacementStatus: cachedPayload.bundleReplacementStatus,
           } : { ...localShell, towers: localTowers };
+          const readyPayload = cachedSetup ? applyDocketSetupCache(localPayload, cachedSetup) : localPayload;
 
           // State construction and navigation happen before any network call.
           editorEditedFields.current.clear();
           previousSnapshotCache.current.clear();
-          draftRef.current = localPayload.draft;
-          editorPayloadRef.current = localPayload;
+          draftRef.current = readyPayload.draft;
+          editorPayloadRef.current = readyPayload;
           setEditorHydrationError("");
-          setEditorPayload(localPayload);
-          setDraft(localPayload.draft);
+          const crewsSuccessful = Array.isArray(cachedSetup?.crews);
+          const peopleSuccessful = Array.isArray(cachedSetup?.employees);
+          setSetupLoad({
+            cache: true,
+            network: false,
+            retrying: false,
+            crews: docketResourceState(readyPayload.crews, crewsSuccessful, !crewsSuccessful),
+            people: docketResourceState(readyPayload.employees, peopleSuccessful, !peopleSuccessful),
+            crewsSuccessful,
+            peopleSuccessful,
+          });
+          setEditorPayload(readyPayload);
+          setDraft(readyPayload.draft);
           setStep("setup");
           setEditorLoading(false);
-          setEditorSupplementaryLoading(true);
           editorOpenInFlight.current = false;
 
-          if (__DEV__) console.info("[docket-open] local-shell", { runtimeVersion: Updates.runtimeVersion, updateId: Updates.updateId, createdAt: Updates.createdAt?.toISOString() ?? null, elapsedMs: Date.now() - startedAt, towerCached: true, projectCached: Boolean(projectName), docketId: localPayload.draft.docketId });
+          if (__DEV__) console.info("[docket-open] local-shell", { runtimeVersion: Updates.runtimeVersion, updateId: Updates.updateId, createdAt: Updates.createdAt?.toISOString() ?? null, elapsedMs: Date.now() - startedAt, towerCached: true, projectCached: Boolean(projectName), docketId: readyPayload.draft.docketId });
 
-          // Start network hydration on the next frame, after the editor shell
-          // has had a chance to render.
-          requestAnimationFrame(() => {
-            if (generation !== editorOpenGeneration.current) return;
-            void getDailyDocketEditor({
-              projectId,
-              towerId: args.towerId,
-            }).then((hydrated) => {
-              if (generation !== editorOpenGeneration.current) return;
-              const currentDraft = draftRef.current;
-              const currentPayload = editorPayloadRef.current;
-              if (!currentDraft || !currentPayload) return;
-              const merged = mergeNewDailyDocketHydration({
-                currentPayload,
-                currentDraft,
-                hydrated,
-                editedFields: editorEditedFields.current,
-                expectedDocketId: localPayload.draft.docketId || "",
-              });
-              if (!merged) return;
-              draftRef.current = merged.draft;
-              editorPayloadRef.current = merged.payload;
-              editorHydrationCache.current.set(projectId, merged.payload);
-              setDraft(merged.draft);
-              setEditorPayload(merged.payload);
-              if (__DEV__) console.info("[docket-open] hydration", { elapsedMs: Date.now() - startedAt, crews: hydrated.crews.length, personnel: hydrated.employees.length, towers: hydrated.towers.length });
-            }).catch((error) => {
-              if (generation !== editorOpenGeneration.current) return;
-              setEditorHydrationError("Some docket setup data could not be refreshed. Your blank draft is still open; you can continue entering information.");
-              if (__DEV__) console.info("[docket-open] hydration-unavailable", { elapsedMs: Date.now() - startedAt, category: error instanceof Error ? error.name : "unknown" });
-            }).finally(() => {
-              if (generation === editorOpenGeneration.current) setEditorSupplementaryLoading(false);
-            });
-          });
+          // The shell is already visible. Bound the local read before starting
+          // the independent network refresh.
+          void (async () => {
+              if (__DEV__) console.info("[docket-open] setup-cache-start", { projectId, towerId: args.towerId });
+              try {
+                const raw = await withDocketSetupTimeout(
+                  AsyncStorage.getItem(docketSetupCacheKey(userId, projectId)),
+                  3_000,
+                  "setup cache",
+                );
+                if (generation !== editorOpenGeneration.current) return;
+                const saved = validDocketSetupCache(raw ? JSON.parse(raw) : null, projectId);
+                if (saved) {
+                  const combined = mergeDocketSetupCaches(editorSetupCache.current.get(projectId) || null, saved);
+                  editorSetupCache.current.set(projectId, combined);
+                  const current = editorPayloadRef.current;
+                  if (current?.draft.docketId === readyPayload.draft.docketId) {
+                    const next = applyDocketSetupCache(current, combined);
+                    editorPayloadRef.current = next;
+                    setEditorPayload(next);
+                    setSetupLoad(previous => ({
+                      ...previous,
+                      crewsSuccessful: Array.isArray(combined.crews),
+                      peopleSuccessful: Array.isArray(combined.employees),
+                      crews: docketResourceState(next.crews, Array.isArray(combined.crews), !Array.isArray(combined.crews)),
+                      people: docketResourceState(next.employees, Array.isArray(combined.employees), !Array.isArray(combined.employees)),
+                    }));
+                    if (__DEV__) console.info("[docket-open] setup-cache", { crews: combined.crews?.length, personnel: combined.employees?.length, elapsedMs: Date.now() - startedAt });
+                  }
+                }
+              } catch (error) {
+                if (__DEV__) console.warn("[docket-open] setup-cache-read-failed", { category: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : String(error) });
+              } finally {
+                if (generation === editorOpenGeneration.current) setSetupLoad(previous => ({ ...previous, cache: false }));
+                if (__DEV__) console.info("[docket-open] setup-cache-end", { elapsedMs: Date.now() - startedAt });
+              }
+              if (generation === editorOpenGeneration.current) await hydrateNewEditor({ projectId, towerId: args.towerId, userId, generation, startedAt });
+          })();
         } catch (error) {
           if (generation === editorOpenGeneration.current) {
             Alert.alert("Daily Docket could not be opened", errorMessage(error));
@@ -700,6 +803,16 @@ export default function DailyDocketScreen() {
         editorPayloadRef.current = payload;
         draftRef.current = nextDraft;
         editorHydrationCache.current.set(projectId, { ...payload, draft: nextDraft });
+        const setup = updatedDocketSetupCache(editorSetupCache.current.get(projectId) || null, payload);
+        editorSetupCache.current.set(projectId, setup);
+        setSetupLoad({
+          cache: false, network: false, retrying: false,
+          crews: docketResourceState(payload.crews, Array.isArray(setup.crews), false),
+          people: docketResourceState(payload.employees, Array.isArray(setup.employees), false),
+          crewsSuccessful: Array.isArray(setup.crews),
+          peopleSuccessful: Array.isArray(setup.employees),
+        });
+        if (currentUserId) void AsyncStorage.setItem(docketSetupCacheKey(currentUserId, projectId), JSON.stringify(setup)).catch(() => undefined);
         editorEditedFields.current.clear();
         setEditorPayload(payload);
         setDraft(nextDraft);
@@ -716,8 +829,14 @@ export default function DailyDocketScreen() {
         editorOpenInFlight.current = false;
       }
     },
-    [authStatus, dockets, editorLoading, projectId, projectName, projectNumber, session, towers, userProfile],
+    [authStatus, currentUserId, dockets, editorLoading, hydrateNewEditor, projectId, projectName, projectNumber, session, towers, userProfile],
   );
+
+  const retryCrewSetup = useCallback(() => {
+    const current = draftRef.current;
+    if (!projectId || !currentUserId || !current || current.mode !== "create" || setupLoad.cache || setupLoad.network) return;
+    void hydrateNewEditor({ projectId, towerId: current.towerId, userId: currentUserId, generation: editorOpenGeneration.current, startedAt: Date.now(), retrying: true });
+  }, [currentUserId, hydrateNewEditor, projectId, setupLoad.cache, setupLoad.network]);
 
   const handleEditorDraftChange = useCallback((next: DailyDocketDraft) => {
     const current = draftRef.current;
@@ -940,7 +1059,7 @@ export default function DailyDocketScreen() {
         });
         await refreshLocalDrafts();
         editorOpenGeneration.current += 1;
-        setEditorSupplementaryLoading(false);
+        setSetupLoad(previous => ({ ...previous, cache: false, network: false, retrying: false }));
         editorPayloadRef.current = null;
         draftRef.current = null;
         setEditorPayload(null);
@@ -969,7 +1088,7 @@ export default function DailyDocketScreen() {
       setSelectedTowerId(draft.towerId);
       await loadList(true);
       editorOpenGeneration.current += 1;
-      setEditorSupplementaryLoading(false);
+      setSetupLoad(previous => ({ ...previous, cache: false, network: false, retrying: false }));
       editorPayloadRef.current = null;
       draftRef.current = null;
       setEditorPayload(null);
@@ -1096,7 +1215,7 @@ export default function DailyDocketScreen() {
 
                 await loadList(true);
                 editorOpenGeneration.current += 1;
-                setEditorSupplementaryLoading(false);
+                setSetupLoad(previous => ({ ...previous, cache: false, network: false, retrying: false }));
                 editorPayloadRef.current = null;
                 draftRef.current = null;
                 setEditorHydrationError("");
@@ -1138,7 +1257,7 @@ export default function DailyDocketScreen() {
     if (saving || submitting) return;
 
     editorOpenGeneration.current += 1;
-    setEditorSupplementaryLoading(false);
+    setSetupLoad(previous => ({ ...previous, cache: false, network: false, retrying: false }));
     setEditorHydrationError("");
     editorPayloadRef.current = null;
     draftRef.current = null;
@@ -1542,10 +1661,12 @@ export default function DailyDocketScreen() {
 
               {draft && editorPayload ? (
                 <>
-                {editorSupplementaryLoading ? (
+                {setupLoad.cache || setupLoad.network ? (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 7 }}>
                     <ActivityIndicator size="small" color="#2563eb" />
-                    <Text style={{ color: "#64748b", fontSize: 12 }}>Loading crew and project details…</Text>
+                    <Text style={{ color: "#64748b", fontSize: 12 }}>
+                      {setupLoad.cache ? "Loading saved docket setup…" : setupLoad.retrying ? "Retrying docket setup…" : "Refreshing docket setup…"}
+                    </Text>
                   </View>
                 ) : null}
                 {editorHydrationError ? (
@@ -1556,6 +1677,8 @@ export default function DailyDocketScreen() {
                 <DailyDocketEditorFoundation
                   payload={editorPayload}
                   draft={draft}
+                  crewDataState={setupLoad.crews}
+                  onRetryCrew={retryCrewSetup}
                   step={step}
                   onChange={handleEditorDraftChange}
                   onStepChange={setStep}

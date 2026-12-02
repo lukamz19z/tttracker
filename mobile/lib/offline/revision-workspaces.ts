@@ -22,6 +22,7 @@ export type PendingRevisionFinding = {
   otherIssueText: string | null;
   towerSegment: string | null;
   memberNumber: string | null;
+  memberNumbers?: string[];
   drawingNumber: string | null;
   finding: string;
   rectificationComment: string | null;
@@ -36,6 +37,7 @@ export type PendingRevisionUpdate = {
   itemId: string;
   operationalDetails?: DetailValues;
   issueTypeId?: string | null;
+  memberNumbers?: string[];
   leg?: string | null;
   assignedFlag?: string | null;
   rectificationComment: string;
@@ -226,6 +228,7 @@ export function createPendingFinding(input: {
   otherIssueText: string | null;
   towerSegment: string | null;
   memberNumber: string | null;
+  memberNumbers?: string[];
   drawingNumber: string | null;
   finding: string;
   rectificationComment: string | null;

@@ -95,8 +95,12 @@ export function mergeNewDailyDocketHydration(args: {
     currentDraft.towerId !== hydrated.draft.towerId
   ) return null;
 
+  const failed = new Set(hydrated.setupFailures || []);
   const draft = { ...currentDraft };
   for (const field of HYDRATABLE_DRAFT_FIELDS) {
+    if (field === "outstandingMaterials" && failed.has("outstandingMaterials")) continue;
+    if (["activeBundleTransfers", "bundleReplacementStatus", "bundleReplacementDrafts"].includes(field) && failed.has("bundleTransfers")) continue;
+    if (field === "sectionV2Rows" && failed.has("progressBaseline")) continue;
     if (!editedFields.has(field)) {
       Object.assign(draft, { [field]: hydrated.draft[field] });
     }
@@ -117,6 +121,17 @@ export function mergeNewDailyDocketHydration(args: {
 
   return {
     draft,
-    payload: { ...currentPayload, ...hydrated, draft: payloadDraft },
+    payload: {
+      ...currentPayload, ...hydrated, draft: payloadDraft,
+      crews: failed.has("crews") ? currentPayload.crews : hydrated.crews,
+      employees: failed.has("employees") ? currentPayload.employees : hydrated.employees,
+      defectIssueTypes: failed.has("defectIssueTypes") ? currentPayload.defectIssueTypes : hydrated.defectIssueTypes,
+      towerDefects: failed.has("towerDefects") ? currentPayload.towerDefects : hydrated.towerDefects,
+      outstandingMaterials: failed.has("outstandingMaterials") ? currentPayload.outstandingMaterials : hydrated.outstandingMaterials,
+      activeBundleTransfers: failed.has("bundleTransfers") ? currentPayload.activeBundleTransfers : hydrated.activeBundleTransfers,
+      bundleReplacementStatus: failed.has("bundleTransfers") ? currentPayload.bundleReplacementStatus : hydrated.bundleReplacementStatus,
+      productivityTowers: failed.has("progressBaseline") ? currentPayload.productivityTowers : hydrated.productivityTowers,
+      towerProgress: failed.has("progressBaseline") ? currentPayload.towerProgress : hydrated.towerProgress,
+    },
   };
 }

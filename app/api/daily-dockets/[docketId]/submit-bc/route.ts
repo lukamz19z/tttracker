@@ -14,6 +14,9 @@ import {
   docketEmailShell,
   sendDailyDocketEmail,
 } from "@/lib/email/daily-dockets";
+import { submissionStatus } from "@/lib/dockets/approval-workflow";
+import { deliverFinalDailyDocket, snapshotDocketPdfContent } from "@/lib/dockets/finalise";
+import { sendClientApprovalInvitations } from "@/lib/dockets/client-invitations";
 
 type RouteContext = {
   params: Promise<{
@@ -35,6 +38,11 @@ type DocketRow = {
   bc_signature_data_url: string | null;
   bc_signed_at: string | null;
   approval_revision: number | null;
+  correction_state?: boolean | null;
+  correction_reason?: string | null;
+  previous_finalised_at?: string | null;
+  internal_review_required_at_submission?: boolean | null;
+  client_approval_required_at_submission?: boolean | null;
   bc_submitted_at?: string | null;
   raw_manhours?: number | null;
   production_manhours?: number | null;
@@ -591,6 +599,11 @@ export async function POST(
         bc_signed_at,
         bc_submitted_at,
         approval_revision,
+        correction_state,
+        correction_reason,
+        previous_finalised_at,
+        internal_review_required_at_submission,
+        client_approval_required_at_submission,
         raw_manhours,
         production_manhours,
         prestart_minutes,
@@ -717,12 +730,29 @@ export async function POST(
       );
     }
 
-    const reviewers = await getBcReviewerRecipients(
-      service,
-      docket.project_id,
-    );
+    const { data: approvalSettings, error: settingsError } = await service.from("projects")
+      .select("docket_internal_review_required,docket_client_approval_required")
+      .eq("id", docket.project_id).single();
+    if (settingsError || !approvalSettings) throw new Error(`Daily Docket approval settings could not be loaded: ${settingsError?.message ?? "Missing project"}`);
+    // The bearer-authenticated mobile client still uses its existing two-stage
+    // submission flow. Project stage choices are enabled for the website first.
+    const requirements = docket.correction_state
+      ? {
+          internalReviewRequired: Boolean(docket.internal_review_required_at_submission),
+          clientApprovalRequired: Boolean(docket.client_approval_required_at_submission),
+        }
+      : bearerToken
+      ? { internalReviewRequired: true, clientApprovalRequired: true }
+      : {
+          internalReviewRequired: approvalSettings.docket_internal_review_required,
+          clientApprovalRequired: approvalSettings.docket_client_approval_required,
+        };
+    const nextStatus = submissionStatus(requirements);
+    const reviewers = requirements.internalReviewRequired
+      ? await getBcReviewerRecipients(service, docket.project_id)
+      : [];
 
-    if (reviewers.length === 0) {
+    if (requirements.internalReviewRequired && reviewers.length === 0) {
       return NextResponse.json(
         {
           error:
@@ -730,6 +760,12 @@ export async function POST(
         },
         { status: 400 },
       );
+    }
+    if (requirements.clientApprovalRequired) {
+      const { data: contacts, error: contactsError } = await service.from("project_docket_contacts")
+        .select("id").eq("project_id", docket.project_id).eq("active", true).eq("receives_approval", true).limit(1);
+      if (contactsError) throw new Error(`Client approval contacts could not be loaded: ${contactsError.message}`);
+      if (!contacts?.length) return NextResponse.json({ error: "No active client approval contacts are configured for this project." }, { status: 400 });
     }
     logSubmitPhase("reviewer_recipient_lookup");
 
@@ -770,7 +806,16 @@ export async function POST(
     const { data: updatedDocket, error: updateError } = await service
       .from("tower_daily_dockets")
       .update({
-        approval_status: "submitted_bc",
+        approval_status: nextStatus,
+        ...(docket.correction_state ? {} : {
+          internal_review_required_at_submission: requirements.internalReviewRequired,
+          client_approval_required_at_submission: requirements.clientApprovalRequired,
+        }),
+        finalised_at: nextStatus === "final" ? submittedAt : null,
+        final_delivery_claimed_at: null,
+        final_email_sent_at: null,
+        final_delivery_error: null,
+        ...(docket.correction_state ? { final_pdf_revision: null } : {}),
         material_issue_snapshot: materialIssueSnapshot,
         bc_submitted_at: submittedAt,
         bc_submitted_by: user.id,
@@ -826,8 +871,15 @@ export async function POST(
       );
     }
     logSubmitPhase("persist_submission_state");
+    let snapshotWarning: string | null = null;
+    try {
+      await snapshotDocketPdfContent(service, docket.id, docket.project_id, revision, user.id);
+    } catch (snapshotError) {
+      console.error("Daily Docket submitted but PDF settings snapshot could not be saved", snapshotError);
+      snapshotWarning = "The docket was submitted, but its PDF settings need attention.";
+    }
 
-    const approvalInsert = await service.from("tower_docket_approvals").insert({
+    const approvalInsert = requirements.internalReviewRequired ? await service.from("tower_docket_approvals").insert({
       docket_id: docket.id,
       project_id: docket.project_id,
       stage: "bc",
@@ -836,8 +888,8 @@ export async function POST(
       submitted_by: user.id,
       submitted_at: submittedAt,
       created_at: submittedAt,
-    });
-    if (approvalInsert.error) console.error("Daily Docket submitted but BC approval row creation failed", { docketId: docket.id, code: approvalInsert.error.code, message: approvalInsert.error.message });
+    }) : null;
+    if (approvalInsert?.error) console.error("Daily Docket submitted but BC approval row creation failed", { docketId: docket.id, code: approvalInsert.error.code, message: approvalInsert.error.message });
     logSubmitPhase("approval_row");
 
     await recordWorkflowEvent(service, {
@@ -846,7 +898,7 @@ export async function POST(
       actorUserId: user.id,
       actorName: signerIdentity.name,
       actorEmail: signerIdentity.email,
-      eventType: previousRevision > 0 ? "bc_resubmitted" : "bc_submitted",
+      eventType: docket.correction_state ? "correction_resubmitted" : previousRevision > 0 ? "bc_resubmitted" : "bc_submitted",
       revision,
       metadata: {
         previous_revision: previousRevision,
@@ -854,11 +906,15 @@ export async function POST(
         reviewer_user_ids: reviewers.map((reviewer) => reviewer.userId),
         reviewer_names: reviewers.map((reviewer) => reviewer.name),
         reviewer_emails: reviewers.map((reviewer) => reviewer.email),
+        internal_review_required: requirements.internalReviewRequired,
+        client_approval_required: requirements.clientApprovalRequired,
+        correction_reason: docket.correction_state ? docket.correction_reason ?? null : null,
+        previous_finalised_at: docket.correction_state ? docket.previous_finalised_at ?? null : null,
       },
     });
     logSubmitPhase("approval_and_workflow_records");
 
-    after(async () => {
+    if (requirements.internalReviewRequired) after(async () => {
       const notificationStartedAt = Date.now();
       const postCommitDataStartedAt = Date.now();
       try {
@@ -1028,10 +1084,27 @@ export async function POST(
     });
     logSubmitPhase("schedule_post_commit_notification");
 
+    let postSubmissionWarning: string | null = snapshotWarning;
+    if (nextStatus === "final") {
+      try {
+        await deliverFinalDailyDocket(service, docket.id);
+      } catch (deliveryError) {
+        console.error("Daily Docket final; PDF/email delivery pending retry", deliveryError);
+        postSubmissionWarning = [snapshotWarning, "The docket is final, but PDF/email delivery needs attention."].filter(Boolean).join(" ");
+      }
+    } else if (nextStatus === "client_pending") {
+      try {
+        await sendClientApprovalInvitations(service, docket.id, process.env.NEXT_PUBLIC_APP_URL || new URL(_request.url).origin);
+      } catch (invitationError) {
+        console.error("Daily Docket submitted; client invitation pending retry", invitationError);
+        postSubmissionWarning = [snapshotWarning, "The docket is awaiting client approval, but the approval request needs attention."].filter(Boolean).join(" ");
+      }
+    }
+
     const totalMs = Number((Date.now() - requestStartedAt).toFixed(1));
     return NextResponse.json({
       success: true,
-      status: "submitted_bc",
+      status: nextStatus,
       submittedAt,
       revision,
       reviewers: reviewers.length,
@@ -1040,7 +1113,7 @@ export async function POST(
         name: reviewer.name,
         email: reviewer.email,
       })),
-      warning: null,
+      warning: postSubmissionWarning,
     }, { headers: { "Server-Timing": `total;dur=${totalMs}` } });
   } catch (error) {
     console.error("Daily Docket submit-bc route failed", error);

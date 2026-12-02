@@ -2,6 +2,12 @@ import type { DetailSchema, DetailValues } from "./operational-details";
 export const punchlistFields = ["tower", "externalReference", "member", "segment", "leg", "drawing", "defectType", "description", "inspector", "inspectorComment", "sourceDate", "assignedFlag", "photos"] as const;
 export type PunchlistRow = Record<typeof punchlistFields[number], string> & { rowKey: string; towerId?: string; issueTypeId?:string; operationalDetails?:DetailValues };
 export type ImportIssueType={id:string;name:string;detail_schema?:DetailSchema|null};
+/** The Leg column/value is optional; all other mapped columns retain their text shape. */
+export function isPunchlistRowShape(value:unknown):boolean {
+  if(!value||typeof value!=="object")return false;
+  const row=value as Record<string,unknown>;
+  return punchlistFields.every(key=>key==="leg" ? row.leg===undefined||row.leg===null||typeof row.leg==="string" : typeof row[key]==="string");
+}
 const normalizeSegment=(value:string)=>value.trim().toLowerCase().replace(/^[+-]?\d+(?:\.\d+)?\s*m\s*/i,"").replace(/[^a-z0-9]/g,"");
 /** Only infer an imported source section when it maps to one configured tower segment. */
 export function matchPunchlistTowerSegment(sourceSection:string,configuredSegments:string[]):string|null {
@@ -20,6 +26,13 @@ export function punchlistFilterSection(item:{source_type?:string|null;tower_segm
   return typeof sourceSection==="string"?sourceSection.trim():item.tower_segment?.trim()||"";
 }
 const normalize=(value:string)=>value.toLowerCase().replace(/[^a-z0-9]/g,"");
+/** Keep an unidentified leg blank for import transport; the database stores it as NULL. */
+export function normalizePunchlistLeg(value:unknown):string {
+  const raw=String(value??"").trim();
+  if(!raw)return "";
+  const letters=raw.replace(/\bleg\b/gi,"").replace(/\band\b/gi,"").replace(/[\s,/&-]/g,"").toUpperCase();
+  return /^[ABCD]+$/.test(letters)?[...new Set(letters)].sort().join(""):raw;
+}
 export function punchlistSourceKey(projectId:string,sourceName:string){const slug=sourceName.normalize("NFKD").replace(/[^a-zA-Z0-9]+/g,"-").replace(/^-|-$/g,"").toLowerCase()||"punchlist";return `${projectId}:punchlist:${slug}`.slice(0,200);}
 const aliases:Record<string,string[]>={
   tower:["towerno","towernumber"],externalReference:["externaldefectnumber","externalreference","referencenumber","defectno","defectnumber","findingno","findingnumber","punchlistno","punchlistnumber"],
@@ -41,7 +54,7 @@ export function suggestPunchlistMapping(columns: string[],issueTypes:ImportIssue
 }
 export function mapPunchlistRows(rows: Record<string, unknown>[], mapping: Record<string, string>,issueTypes:ImportIssueType[]=[]): PunchlistRow[] {
   return rows.map((source, index) => {
-    const row={...Object.fromEntries(punchlistFields.map(key=>[key,String(source[mapping[key]]??"").trim()])),rowKey:String(index+2)} as PunchlistRow;
+    const row={...Object.fromEntries(punchlistFields.map(key=>[key,key==="leg"?normalizePunchlistLeg(source[mapping[key]]):String(source[mapping[key]]??"").trim()])),rowKey:String(index+2)} as PunchlistRow;
     const issue=issueTypes.find(candidate=>normalize(candidate.name)===normalize(row.defectType));
     if(issue){row.issueTypeId=issue.id;const values:DetailValues={};for(const field of issue.detail_schema?.fields||[]){const column=mapping[`operational:${issue.id}:${field.key}`];if(column){const value=typedValue(source[column],field);if(value!==undefined)values[field.key]=value as DetailValues[string];}}row.operationalDetails=values;}
     return row;
@@ -64,11 +77,11 @@ export function matchPunchlistPhotos(rows: PunchlistRow[], files: {name:string}[
   const duplicateReferences = [...new Set(rows.filter((row,index)=>rows.some((other,j)=>j!==index && other.externalReference.trim().toUpperCase()===row.externalReference.trim().toUpperCase())).map(row=>row.externalReference))];
   return {matches, duplicateReferences, findingsWithoutPhotos:rows.filter(row=>!matches.some(match=>match.rowKey===row.rowKey))};
 }
-export function qualityItemMatches(item: { source_type?: string | null; external_reference?: string | null; fli_number?: string | null; status: string; finding?: string | null; other_issue_text?: string | null; member_number?: string | null; tower_segment?: string | null; leg?: string | null }, search: string, status: string, source: string) {
+export function qualityItemMatches(item: { source_type?: string | null; external_reference?: string | null; fli_number?: string | null; status: string; finding?: string | null; other_issue_text?: string | null; member_number?: string | null; member_numbers?: string[] | null; tower_segment?: string | null; leg?: string | null }, search: string, status: string, source: string) {
   const done = ["Rectified", "Verified"].includes(item.status);
   return (source === "All" || (source === "Imported" ? item.source_type === "punchlist" : item.source_type !== "punchlist"))
     && (status === "All" || (status === "Open" ? !done : status === "Rectified" ? done : item.status === status))
-    && [item.fli_number, item.external_reference, item.member_number, item.tower_segment, item.leg, item.other_issue_text, item.finding].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+    && [item.fli_number, item.external_reference, ...(item.member_numbers || []), item.member_number, item.tower_segment, item.leg, item.other_issue_text, item.finding].join(" ").toLowerCase().includes(search.trim().toLowerCase());
 }
 
 export function samePunchlistSource(a:Partial<PunchlistRow>|null|undefined,b:PunchlistRow){return Boolean(a && punchlistFields.every(key=>a[key]===b[key]) && a.issueTypeId===b.issueTypeId && JSON.stringify(a.operationalDetails||{})===JSON.stringify(b.operationalDetails||{}));}

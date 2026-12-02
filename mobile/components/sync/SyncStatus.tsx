@@ -1,12 +1,15 @@
 import { Circle, CloudOff, RefreshCw, TriangleAlert } from "lucide-react-native";
 import { useCallback, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
 
 import { useSync } from "@/contexts/SyncContext";
 import { queueRows, retryQueueRecords } from "@/lib/offline/db";
 import { offlineFileExists } from "@/lib/offline/files";
 import { normalizeLegacyQualityQueueRecord } from "@/lib/offline/quality-photo-queue-normalizer";
+import { createQualityPhotoRecoveryReport } from "@/lib/offline/quality-photo-recovery";
+import { QUALITY_RECOVERY_DIAGNOSTIC_HOLD } from "@/lib/offline/quality-recovery-mode";
 
 type PendingPhotoRow = {
   queueId: string;
@@ -57,12 +60,28 @@ export function SyncStatus({ compact = false }: { compact?: boolean }) {
   const [photoRows, setPhotoRows] = useState<PendingPhotoRow[]>([]);
   const [loadingPending, setLoadingPending] = useState(false);
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [recoverySummary, setRecoverySummary] = useState("");
+  const runRecoveryScan = useCallback(async () => {
+    if (!forcedOffline || syncing || recovering) return;
+    setRecovering(true);
+    try {
+      const { report, reportUri } = await createQualityPhotoRecoveryReport();
+      const recovered = report.rows.filter(row => row.status === "RECOVERED LOCALLY").length;
+      const candidates = report.rows.filter(row => row.status === "RECOVERABLE CANDIDATE FOUND").length;
+      setRecoverySummary(`${report.queuePhotoCount} photos inspected · ${recovered} copied and verified · ${candidates} candidates · Report: ${reportUri}`);
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(reportUri, { mimeType: "application/json", dialogTitle: "Share Quality photo recovery report" });
+    } catch (error) {
+      Alert.alert("Recovery scan could not finish", error instanceof Error ? error.message : "The queue was not changed. Retry the scan.");
+    } finally { setRecovering(false); }
+  }, [forcedOffline, syncing, recovering]);
   const loadPending = useCallback(async () => {
     setLoadingPending(true);
     try { setPhotoRows(await pendingQualityPhotos()); }
     finally { setLoadingPending(false); }
   }, []);
   const retryPhoto = useCallback(async (queueId: string) => {
+    if (QUALITY_RECOVERY_DIAGNOSTIC_HOLD) return;
     setRetrying(queueId);
     try { await retryQueueRecords([queueId]); await syncNow({ manual: false }); await loadPending(); }
     finally { setRetrying(null); }
@@ -92,10 +111,15 @@ export function SyncStatus({ compact = false }: { compact?: boolean }) {
           <Pressable onPress={() => setShowPending(false)} style={styles.close}><Text style={styles.closeText}>Close</Text></Pressable>
         </View>
         {loadingPending ? <Text style={styles.modalSubtitle}>Checking saved photo files…</Text> : null}
+        <Pressable disabled={!forcedOffline || syncing || recovering} onPress={() => void runRecoveryScan()} style={[styles.retryButton, (!forcedOffline || syncing || recovering) && { opacity: 0.5 }]}>
+          <Text style={styles.retryText}>{recovering ? "Scanning and preserving photos…" : "Create recovery report"}</Text>
+        </Pressable>
+        <Text style={styles.modalSubtitle}>{forcedOffline ? "This scans Documents and cache and copies strong matches to a recovery folder. It does not change the queue." : "Turn on Offline Mode and wait for any sync to finish before running the recovery scan."}</Text>
+        {recoverySummary ? <Text selectable style={styles.modalSubtitle}>{recoverySummary}</Text> : null}
         <ScrollView contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
           {photoRows.map((row, index) => <View key={`${row.queueId}:${row.photoId}:${index}`} style={styles.photoCard}>
             <View style={{ flex: 1, gap: 4 }}><Text style={styles.photoTitle}>{row.label} · {row.revision}</Text><Text style={styles.modalSubtitle}>{row.capturedAt ? `Captured ${row.capturedAt} · ` : ""}Local file {row.localFound ? "found" : "not found"} · {row.status.replaceAll("_", " ")}</Text></View>
-            <Pressable disabled={retrying === row.queueId || !online} onPress={() => void retryPhoto(row.queueId)} style={[styles.retryButton, (!online || retrying === row.queueId) && { opacity: 0.5 }]}><Text style={styles.retryText}>{retrying === row.queueId ? "Retrying…" : "Retry"}</Text></Pressable>
+            <Pressable disabled={QUALITY_RECOVERY_DIAGNOSTIC_HOLD || retrying === row.queueId || !online} onPress={() => void retryPhoto(row.queueId)} style={[styles.retryButton, (QUALITY_RECOVERY_DIAGNOSTIC_HOLD || !online || retrying === row.queueId) && { opacity: 0.5 }]}><Text style={styles.retryText}>{QUALITY_RECOVERY_DIAGNOSTIC_HOLD ? "Recovery hold" : retrying === row.queueId ? "Retrying…" : "Retry"}</Text></Pressable>
           </View>)}
           {!loadingPending && !photoRows.length ? <Text style={styles.modalSubtitle}>No pending Quality photo uploads were found.</Text> : null}
         </ScrollView>

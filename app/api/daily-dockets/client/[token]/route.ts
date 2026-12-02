@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { createDocketAdminSupabase } from "@/lib/dockets/server";
+import { docketApprovalRequirements } from "@/lib/dockets/approval-workflow";
+import { deliverFinalDailyDocket } from "@/lib/dockets/finalise";
 import { getBcReviewerRecipients } from "@/lib/dockets/reviewers";
 import {
   generateDailyDocketPdf,
@@ -60,6 +62,8 @@ type DocketRow = {
   crew: string | null;
   leading_hand: string | null;
   approval_status: string | null;
+  internal_review_required_at_submission?: boolean | null;
+  client_approval_required_at_submission?: boolean | null;
   bc_rep_name: string | null;
   bc_rep_email?: string | null;
   bc_rep_user_id?: string | null;
@@ -497,6 +501,7 @@ function publicDocketPayload({
     leadingHand: docket.leading_hand,
     bcRepresentative: docket.bc_rep_name,
     bcRepresentativeEmail: docket.bc_rep_email ?? null,
+    internalReviewRequired: docketApprovalRequirements(docket).internalReviewRequired,
     bcApprovedBy: docket.bc_approved_name,
     bcApprovedEmail: docket.bc_approved_email ?? null,
     bcApprovedAt: docket.bc_approved_at,
@@ -1028,6 +1033,8 @@ export async function POST(request: Request, context: RouteContext) {
   let claimedApprovalId: string | null = null;
   let claimedAt: string | null = null;
   let claimAdmin: ReturnType<typeof createDocketAdminSupabase> | null = null;
+  let claimedFinalDocketId: string | null = null;
+  let finalClaimedAt: string | null = null;
 
   try {
     if (!token) {
@@ -1356,7 +1363,7 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    if (!bcApprovalData) {
+    if (docketApprovalRequirements(docket).internalReviewRequired && !bcApprovalData) {
       throw new Error(
         "The approved BC review record for this Daily Docket revision could not be found.",
       );
@@ -1365,15 +1372,15 @@ export async function POST(request: Request, context: RouteContext) {
     const finalDocketForPdf: DocketRow = {
       ...docket,
       approval_revision: approvalRevision,
-      bc_approved_at: bcApprovalData.reviewed_at || docket.bc_approved_at,
+      bc_approved_at: bcApprovalData?.reviewed_at || docket.bc_approved_at,
       bc_approved_name:
-        bcApprovalData.reviewed_by_name || docket.bc_approved_name,
+        bcApprovalData?.reviewed_by_name || docket.bc_approved_name,
       bc_approved_email:
-        bcApprovalData.reviewed_by_email || docket.bc_approved_email,
+        bcApprovalData?.reviewed_by_email || docket.bc_approved_email,
       bc_reviewer_signature_data_url:
-        bcApprovalData.signature_data_url || null,
+        bcApprovalData?.signature_data_url || null,
       bc_approval_signature_data_url:
-        bcApprovalData.signature_data_url || null,
+        bcApprovalData?.signature_data_url || null,
       client_rep_name: signerName,
       signed_date: now.slice(0, 10),
       client_approved_at: now,
@@ -1393,6 +1400,16 @@ export async function POST(request: Request, context: RouteContext) {
       .eq("id", docket.id);
 
     const branding = await loadSystemPdfBranding();
+
+    const finalClaim = await admin.from("tower_daily_dockets")
+      .update({ final_delivery_claimed_at: now })
+      .eq("id", docket.id).eq("approval_status", "client_pending").eq("approval_revision", approvalRevision)
+      .or(`final_delivery_claimed_at.is.null,final_delivery_claimed_at.lt.${new Date(Date.now() - 10 * 60_000).toISOString()}`)
+      .select("id").maybeSingle();
+    if (finalClaim.error) throw new Error(`Final PDF claim failed: ${finalClaim.error.message}`);
+    if (!finalClaim.data) throw new Error("This Daily Docket is already being finalised.");
+    claimedFinalDocketId = docket.id;
+    finalClaimedAt = now;
 
     const finalPdf = generateDailyDocketPdf({
       project,
@@ -1448,9 +1465,11 @@ export async function POST(request: Request, context: RouteContext) {
         signed_date: now.slice(0, 10),
 
         finalised_at: now,
+        final_delivery_claimed_at: null,
 
         final_pdf_file_name: published.fileName,
         final_pdf_generated_at: now,
+        final_pdf_revision: approvalRevision,
         final_sharepoint_site_id: project.sharepoint_site_id ?? null,
         final_sharepoint_drive_id: project.sharepoint_drive_id,
         final_sharepoint_folder_id: published.folder.id,
@@ -1502,6 +1521,8 @@ export async function POST(request: Request, context: RouteContext) {
     claimedApprovalId = null;
     claimedAt = null;
     claimAdmin = null;
+    claimedFinalDocketId = null;
+    finalClaimedAt = null;
 
     const finalWarnings: string[] = [];
 
@@ -1667,14 +1688,10 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
-    let preparerEmail: string | null = null;
-
+    let submitterEmail = "";
     if (docket.bc_submitted_by) {
-      const { data: preparerAuth } = await admin.auth.admin.getUserById(
-        docket.bc_submitted_by,
-      );
-      preparerEmail =
-        String(preparerAuth?.user?.email ?? "").trim().toLowerCase() || null;
+      const { data: submitterAuth } = await admin.auth.admin.getUserById(docket.bc_submitted_by);
+      submitterEmail = String(submitterAuth?.user?.email ?? "").trim().toLowerCase();
     }
 
     const finalRecipients = [
@@ -1682,10 +1699,9 @@ export async function POST(request: Request, context: RouteContext) {
         [
           ...finalContacts.map((contact) => contact.email),
           ...reviewers.map((reviewer) => reviewer.email),
-          preparerEmail,
         ]
           .map((email) => String(email || "").trim().toLowerCase())
-          .filter(Boolean),
+          .filter((email) => Boolean(email) && email !== submitterEmail),
       ),
     ];
 
@@ -1693,6 +1709,7 @@ export async function POST(request: Request, context: RouteContext) {
       try {
         await sendDailyDocketEmail({
           to: finalRecipients,
+          idempotencyKey: `daily-docket-final-${docket.id}-revision-${approvalRevision}`,
           subject: `Approved Daily Docket - ${published.towerName} - ${published.docketDate} - R${String(approvalRevision).padStart(2, "0")}`,
           html: docketEmailShell(
             "Daily Docket approved",
@@ -1747,6 +1764,13 @@ export async function POST(request: Request, context: RouteContext) {
       }
     }
 
+    try {
+      await deliverFinalDailyDocket(admin, docket.id);
+    } catch (deliveryError) {
+      console.error("Daily Docket final; submitter PDF delivery pending retry", deliveryError);
+      finalWarnings.push("The final PDF is saved, but delivery to the submitting user needs attention.");
+    }
+
     return NextResponse.json({
       success: true,
       status: "final",
@@ -1758,6 +1782,11 @@ export async function POST(request: Request, context: RouteContext) {
       },
     });
   } catch (error) {
+    if (claimAdmin && claimedFinalDocketId && finalClaimedAt) {
+      await claimAdmin.from("tower_daily_dockets").update({ final_delivery_claimed_at: null })
+        .eq("id", claimedFinalDocketId).eq("approval_status", "client_pending")
+        .eq("final_delivery_claimed_at", finalClaimedAt);
+    }
     if (claimAdmin && claimedApprovalId && claimedAt) {
       await releaseApprovalTokenClaim(
         claimAdmin,

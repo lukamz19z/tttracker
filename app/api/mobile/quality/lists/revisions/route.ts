@@ -83,7 +83,7 @@ export async function GET(request: NextRequest) {
         .from("tower_revision_items")
         .select("revision_id")
         .eq("project_id", projectId)
-        .eq("member_number", memberNumber);
+        .contains("member_numbers", [memberNumber]);
 
       if (towerId) {
         memberQuery = memberQuery.eq("tower_id", towerId);

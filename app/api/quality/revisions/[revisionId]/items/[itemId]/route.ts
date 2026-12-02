@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { qualityWorkflowAccess } from "@/lib/quality/workflow-access";
 import { qualityApiError, assertQualityProjectAccess } from "@/lib/quality/server";
 import { atomicQualityError } from "@/lib/quality/atomic-error";
+import { normalizeQualityLegAssignment } from "@/lib/quality/leg";
+import { normalizeMemberMarks } from "@/lib/quality/member-marks";
 
 export async function PATCH(request: Request, context: { params: Promise<{ revisionId: string; itemId: string }> }) {
   try {
@@ -13,13 +15,22 @@ export async function PATCH(request: Request, context: { params: Promise<{ revis
     if (!item.data) return NextResponse.json({ error: "Finding not found." }, { status: 404 });
     await assertQualityProjectAccess({ service, userId: user.id, role, projectId: item.data.project_id });
     const body = await request.json();
-    const mapping: Record<string, string> = { leg: "leg", assignedFlag: "assigned_flag", issueTypeId: "issue_type_id", otherIssueText: "other_issue_text", towerSegment: "tower_segment", memberNumber: "member_number", drawingNumber: "drawing_number", finding: "finding", rectificationComment: "rectification_comment", status: "status" };
+    const mapping: Record<string, string> = { leg: "leg", assignedFlag: "assigned_flag", issueTypeId: "issue_type_id", otherIssueText: "other_issue_text", towerSegment: "tower_segment", drawingNumber: "drawing_number", finding: "finding", rectificationComment: "rectification_comment", status: "status" };
     const patch: Record<string, unknown> = {};
     for (const [key, column] of Object.entries(mapping)) if (Object.hasOwn(body, key)) {
       if (body[key] !== null && (typeof body[key] !== "string" || body[key].length > 10000)) return NextResponse.json({ error: `Invalid ${key}.` }, { status: 400 });
-      patch[column] = body[key]?.trim() || null;
+      if(key === "leg") {
+        try { patch[column]=normalizeQualityLegAssignment(body[key]); }
+        catch(error) { return NextResponse.json({error:error instanceof Error?error.message:"Enter valid tower legs A, B, C or D."},{status:400}); }
+      } else patch[column] = body[key]?.trim() || null;
     }
-    if (patch.leg && !["A", "B", "C", "D"].includes(String(patch.leg))) return NextResponse.json({ error: "Choose Leg A, B, C or D." }, { status: 400 });
+    if (Object.hasOwn(body,"memberNumbers") || Object.hasOwn(body,"memberNumber")) {
+      if (Object.hasOwn(body,"memberNumbers") && body.memberNumbers !== null && !Array.isArray(body.memberNumbers)) return NextResponse.json({error:"Member marks must be a list of text values."},{status:400});
+      if (Array.isArray(body.memberNumbers) && body.memberNumbers.some((value:unknown)=>typeof value!=="string")) return NextResponse.json({error:"Member marks must be text values."},{status:400});
+      const marks=normalizeMemberMarks(Object.hasOwn(body,"memberNumbers")?body.memberNumbers:body.memberNumber);
+      patch.member_numbers=marks;
+      patch.member_number=marks[0]??null;
+    }
     if (Object.hasOwn(body, "operationalDetails") || Object.hasOwn(body, "issueTypeId")) {
       const issueId = Object.hasOwn(body, "issueTypeId") ? body.issueTypeId : item.data.issue_type_id;
       const issue = issueId ? await service.from("project_field_issue_types").select("detail_schema,active,applies_to").eq("project_id", item.data.project_id).eq("id", issueId).maybeSingle() : null;

@@ -19,11 +19,13 @@ import {
   calculateHours,
   calculateProductionHours,
   calculateLabourTotals,
+  copyLabourRowWithoutDelay,
   calculateMobilisationManhours,
   calculateMobilisationWorkerCount,
   calculateProgressTotals,
   calculateTotalPlantDelayHours,
   clampPercentString,
+  shouldUseLegacyWorkerDelayFallback,
   hoursToMinutes,
   isBodyExtensionRow,
   minutesToHours,
@@ -484,6 +486,7 @@ type DocketRecord = {
   pdf_file_name?: string | null;
   progress_model?: "legacy" | "section_v2" | string | null;
   approval_status?: string | null;
+  approval_revision?: number | null;
   bc_submitted_at?: string | null;
   bc_approved_at?: string | null;
   bc_approved_name?: string | null;
@@ -495,6 +498,9 @@ type DocketRecord = {
   client_approved_email?: string | null;
   draft_sharepoint_web_url?: string | null;
   final_sharepoint_web_url?: string | null;
+  correction_state?: boolean | null;
+  correction_reason?: string | null;
+  correction_previous_revision?: number | null;
 };
 
 type TowerRecord = {
@@ -1271,11 +1277,6 @@ export default function DailyDocketForm({
     initialDocket?.rate_type === "schedule_of_rates" ? "schedule_of_rates" : "tonnage_rate"
   );
 
-  const [weatherDelayHours, setWeatherDelayHours] = useState(toStringValue(initialDocket?.weather_delay_hours));
-  const [lightningDelayHours, setLightningDelayHours] = useState(toStringValue(initialDocket?.lightning_delay_hours));
-  const [toolboxDelayHours, setToolboxDelayHours] = useState(toStringValue(initialDocket?.toolbox_delay_hours));
-  const [otherDelayHours, setOtherDelayHours] = useState(toStringValue(initialDocket?.other_delay_hours));
-  const [otherDelayReason, setOtherDelayReason] = useState(toStringValue(initialDocket?.other_delay_reason));
   const [missingItemsBolts, setMissingItemsBolts] = useState(toStringValue(initialDocket?.missing_items_bolts));
   const [delaysComments, setDelaysComments] = useState(toStringValue(initialDocket?.delays_comments));
   const [dailySiteSummary, setDailySiteSummary] = useState(
@@ -1325,7 +1326,11 @@ export default function DailyDocketForm({
 
   const [labourRows, setLabourRows] = useState<LabourRow[]>(
     initialLabourRows && initialLabourRows.length > 0
-      ? initialLabourRows.map((r) => makeLabourRow(r))
+      ? initialLabourRows.map((r) => makeLabourRow({
+          ...r,
+          delay_hours: mode === "edit" && shouldUseLegacyWorkerDelayFallback(initialDocket) ? r.delay_hours : 0,
+          delay_reason: mode === "edit" && shouldUseLegacyWorkerDelayFallback(initialDocket) ? r.delay_reason : "",
+        }))
       : [blankLabourRow()]
   );
 
@@ -1403,6 +1408,9 @@ export default function DailyDocketForm({
   );
   const [sectionV2Rows, setSectionV2Rows] = useState<SectionV2ProgressRow[]>(blankSectionV2Rows());
   const [approvalStatus, setApprovalStatus] = useState(toStringValue(initialDocket?.approval_status) || (mode === "create" ? "draft" : "legacy"));
+  const [allowLegacyWorkerDelayFallback, setAllowLegacyWorkerDelayFallback] = useState(
+    () => mode === "edit" && shouldUseLegacyWorkerDelayFallback(initialDocket),
+  );
   const [hasBodyExtension, setHasBodyExtension] = useState(true);
   const [saving, setSaving] = useState(false);
   const [submittingApproval, setSubmittingApproval] = useState(false);
@@ -2230,11 +2238,6 @@ export default function DailyDocketForm({
         setProgressModel(initialDocket.progress_model === "section_v2" ? "section_v2" : "legacy");
         setApprovalStatus(toStringValue(initialDocket.approval_status) || "legacy");
 
-        setWeatherDelayHours(toStringValue(initialDocket.weather_delay_hours));
-        setLightningDelayHours(toStringValue(initialDocket.lightning_delay_hours));
-        setToolboxDelayHours(toStringValue(initialDocket.toolbox_delay_hours));
-        setOtherDelayHours(toStringValue(initialDocket.other_delay_hours));
-        setOtherDelayReason(toStringValue(initialDocket.other_delay_reason));
         setMissingItemsBolts(toStringValue(initialDocket.missing_items_bolts));
         const initialDelayComments = toStringValue(initialDocket.delays_comments);
         setDelaysComments(stripMobilisationMetadata(initialDelayComments));
@@ -2315,7 +2318,13 @@ export default function DailyDocketForm({
         setSharePointStatus(toStringValue(initialDocket.sharepoint_sync_status));
         setPublishedPdfName(toStringValue(initialDocket.pdf_file_name));
 
-        if (initialLabourRows?.length) setLabourRows(initialLabourRows.map((r) => makeLabourRow(r)));
+        const legacyDelayFallback = mode === "edit" && shouldUseLegacyWorkerDelayFallback(initialDocket);
+        setAllowLegacyWorkerDelayFallback(legacyDelayFallback);
+        if (initialLabourRows?.length) setLabourRows(initialLabourRows.map((r) => makeLabourRow({
+          ...r,
+          delay_hours: legacyDelayFallback ? r.delay_hours : 0,
+          delay_reason: legacyDelayFallback ? r.delay_reason : "",
+        })));
 
         if (initialDelayRows?.length) {
           setDelayRows(initialDelayRows.map((r) => makeDelayRow(r)));
@@ -2327,7 +2336,7 @@ export default function DailyDocketForm({
 
           if (delays && delays.length > 0) {
             setDelayRows((delays as DbDelayRow[]).map((r) => makeDelayRow(r)));
-          } else if (initialLabourRows?.length) {
+          } else if (legacyDelayFallback && initialLabourRows?.length) {
             setDelayRows(
               initialLabourRows
                 .filter((r) => Number(r.delay_hours || 0) > 0)
@@ -2485,12 +2494,9 @@ export default function DailyDocketForm({
       setRateType(data.rate_type === "schedule_of_rates" ? "schedule_of_rates" : "tonnage_rate");
       setProgressModel(data.progress_model === "section_v2" ? "section_v2" : "legacy");
       setApprovalStatus(toStringValue(data.approval_status) || "legacy");
+      const legacyDelayFallback = shouldUseLegacyWorkerDelayFallback(data);
+      setAllowLegacyWorkerDelayFallback(legacyDelayFallback);
 
-      setWeatherDelayHours(toStringValue(data.weather_delay_hours));
-      setLightningDelayHours(toStringValue(data.lightning_delay_hours));
-      setToolboxDelayHours(toStringValue(data.toolbox_delay_hours));
-      setOtherDelayHours(toStringValue(data.other_delay_hours));
-      setOtherDelayReason(toStringValue(data.other_delay_reason));
       setMissingItemsBolts(toStringValue(data.missing_items_bolts));
       setDelaysComments(stripMobilisationMetadata(data.delays_comments));
       setDailySiteSummary(
@@ -2567,7 +2573,11 @@ export default function DailyDocketForm({
 
       const labourRecords = (labour ?? []) as Partial<LabourRow>[];
       const plantRecords = (plant ?? []) as Partial<PlantRow>[];
-      if (labourRecords.length > 0) setLabourRows(labourRecords.map((r) => makeLabourRow(r)));
+      if (labourRecords.length > 0) setLabourRows(labourRecords.map((r) => makeLabourRow({
+        ...r,
+        delay_hours: legacyDelayFallback ? r.delay_hours : 0,
+        delay_reason: legacyDelayFallback ? r.delay_reason : "",
+      })));
 
       setTowerRevisionAllocations(
         ((revisionAllocations || []) as any[])
@@ -2588,7 +2598,7 @@ export default function DailyDocketForm({
 
       if (delays && delays.length > 0) {
         setDelayRows((delays as DbDelayRow[]).map((r) => makeDelayRow(r)));
-      } else if (labourRecords.length > 0) {
+      } else if (legacyDelayFallback && labourRecords.length > 0) {
         setDelayRows(
           labourRecords
             .filter((r) => Number(r.delay_hours || 0) > 0)
@@ -2717,6 +2727,7 @@ export default function DailyDocketForm({
     return () => window.clearTimeout(timer);
   }, [
     docketId,
+    mode,
     initialDocket,
     initialLabourRows,
     initialProgressRows,
@@ -2913,8 +2924,8 @@ export default function DailyDocketForm({
         enabled: mobilisation.enabled,
         durationMinutes: hoursToMinutes(mobilisationHours),
         workerNames: mobilisation.worker_names,
-      }),
-    [labourRows, delayRows, mobilisation.enabled, mobilisation.worker_names, mobilisationHours]
+      }, allowLegacyWorkerDelayFallback),
+    [labourRows, delayRows, mobilisation.enabled, mobilisation.worker_names, mobilisationHours, allowLegacyWorkerDelayFallback]
   );
 
   const labourRowsWithProduction = labourTotals.rows as LabourRow[];
@@ -4501,12 +4512,20 @@ export default function DailyDocketForm({
 
   function addDelayRow() {
     if (isView || locked) return;
+    setAllowLegacyWorkerDelayFallback(false);
     setDelayRows((prev) => [...prev, blankDelayRow()]);
   }
 
   function removeDelayRow(index: number) {
     if (isView || locked) return;
-    setDelayRows((prev) => prev.filter((_, i) => i !== index));
+    const remaining = delayRows.filter((_, i) => i !== index);
+    setAllowLegacyWorkerDelayFallback(false);
+    setDelayRows(remaining);
+    setLabourRows((previous) => calculateLabourTotals(previous, remaining, {
+      enabled: mobilisation.enabled,
+      durationMinutes: hoursToMinutes(mobilisationHours),
+      workerNames: mobilisation.worker_names,
+    }, false).rows as LabourRow[]);
   }
 
   function updateDelayRow(
@@ -4515,6 +4534,7 @@ export default function DailyDocketForm({
     value: string | string[]
   ) {
     if (isView || locked) return;
+    setAllowLegacyWorkerDelayFallback(false);
 
     setDelayRows((prev) =>
       prev.map((row, i) => {
@@ -4629,11 +4649,12 @@ export default function DailyDocketForm({
       approval_status: mode === "create" ? "draft" : approvalStatus,
       assembly_percent: totalAssemblyPercent,
       erection_percent: totalErectionPercent,
-      weather_delay_hours: Number(weatherDelayHours || delaySummaryByType.weather || 0),
-      lightning_delay_hours: Number(lightningDelayHours || delaySummaryByType.lightning || 0),
-      toolbox_delay_hours: Number(toolboxDelayHours || delaySummaryByType.toolbox || 0),
-      other_delay_hours: Number(otherDelayHours || delaySummaryByType.other || 0),
-      other_delay_reason: otherDelayReason,
+      weather_delay_hours: Number(delaySummaryByType.weather || 0),
+      lightning_delay_hours: Number(delaySummaryByType.lightning || 0),
+      toolbox_delay_hours: Number(delaySummaryByType.toolbox || 0),
+      other_delay_hours: Number(delaySummaryByType.other || 0),
+      other_delay_reason: delayRows.filter((row) => row.delay_type === "other" && toNumber(row.delay_hours) > 0)
+        .map((row) => row.delay_reason.trim()).filter(Boolean).join("; ") || null,
       daily_site_summary: dailySiteSummary.trim() || null,
       rfi_references: parseRfiReferences(rfiReferencesText),
       delays_comments: [
@@ -6564,7 +6585,7 @@ const deleteRes = await supabase
     }
 
     const confirmed = window.confirm(
-      "Submit this Daily Docket for BC approval? Your latest changes will be saved first, then the docket will be locked while it is under review."
+      "Submit this Daily Docket? Your latest changes will be saved first. The project approval settings determine the next stage, and normal editing will be locked."
     );
 
     if (!confirmed) return;
@@ -6607,6 +6628,7 @@ const deleteRes = await supabase
             error?: string;
             status?: string;
             revision?: number;
+            warning?: string | null;
           }
         | null;
 
@@ -6617,9 +6639,9 @@ const deleteRes = await supabase
         );
       }
 
-      setApprovalStatus("submitted_bc");
+      setApprovalStatus(result?.status || "submitted_bc");
 
-      alert("Daily Docket saved and submitted for BC approval.");
+      alert([result?.status === "final" ? "Daily Docket submitted and finalised." : "Daily Docket submitted.", result?.warning].filter(Boolean).join(" "));
 
       router.push(`/project/${projectId}/tower/${towerId}/dockets`);
       router.refresh();
@@ -6672,13 +6694,11 @@ const deleteRes = await supabase
       setRateType(lastDocket.rate_type === "schedule_of_rates" ? "schedule_of_rates" : "tonnage_rate");
       setProgressModel("section_v2");
       setApprovalStatus("draft");
+      setAllowLegacyWorkerDelayFallback(false);
 
-      setWeatherDelayHours(toStringValue(lastDocket.weather_delay_hours));
-      setLightningDelayHours(toStringValue(lastDocket.lightning_delay_hours));
-      setToolboxDelayHours(toStringValue(lastDocket.toolbox_delay_hours));
-      setOtherDelayHours(toStringValue(lastDocket.other_delay_hours));
-      setOtherDelayReason(toStringValue(lastDocket.other_delay_reason));
-      setMissingItemsBolts(toStringValue(lastDocket.missing_items_bolts));
+      // Copy Previous carries reusable setup only. Delay and operational-event
+      // values belong to a specific docket date and must start clean.
+      setMissingItemsBolts("");
       setDelaysComments("");
       setDailySiteSummary("");
       setRfiReferencesText("");
@@ -6715,7 +6735,7 @@ const deleteRes = await supabase
       const labourRecords = (labour ?? []) as Partial<LabourRow>[];
       const plantRecords = (plant ?? []) as Partial<PlantRow>[];
       if (labourRecords.length > 0) {
-        const mappedLabour = labourRecords.map((r) => makeLabourRow(r));
+        const mappedLabour = labourRecords.map((r) => makeLabourRow(copyLabourRowWithoutDelay(r)));
         const dedupedLabour: LabourRow[] = [];
         const seen = new Set<string>();
 
@@ -6906,6 +6926,13 @@ const deleteRes = await supabase
 
   return (
     <div className="p-4 md:p-8 max-w-7xl space-y-6 bg-slate-50 min-h-screen">
+      {initialDocket?.correction_state && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <strong>Correction of a previously final Daily Docket.</strong>{" "}
+          Editing R{String(initialDocket.correction_previous_revision ?? initialDocket.approval_revision ?? 1).padStart(2, "0")}.
+          {initialDocket.correction_reason ? ` Reason: ${initialDocket.correction_reason}` : ""}
+        </div>
+      )}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl font-bold text-slate-900">
@@ -6963,7 +6990,7 @@ const deleteRes = await supabase
       {locked && mode === "edit" && (
         <div className="border border-blue-200 bg-blue-50 text-blue-800 rounded-2xl p-4">
           {approvalStatus === "submitted_bc"
-            ? "This docket is pending BC approval and is locked for editing."
+            ? "This docket is pending internal review and is locked for editing."
             : approvalStatus === "client_pending"
             ? "This docket is pending client approval and is locked for editing."
             : "This docket has been approved and is locked for editing."}
@@ -10690,7 +10717,7 @@ const deleteRes = await supabase
           <div>
             <h2 className="sr-only">Submission</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Save the docket as an editable draft, or sign and submit it into the BC approval workflow.
+              Save the docket as an editable draft, or sign and submit it into the project approval workflow.
             </p>
           </div>
 
@@ -10708,9 +10735,9 @@ const deleteRes = await supabase
               }`}
             >
               {approvalStatus === "final" || approvalStatus === "legacy_final"
-                ? "Approved"
+                ? "Final"
                 : approvalStatus === "submitted_bc"
-                ? "Pending BC Approval"
+                ? "Pending Internal Review"
                 : approvalStatus === "client_pending"
                 ? "Pending Client Approval"
                 : approvalStatus === "bc_changes_requested" ||
@@ -10916,8 +10943,8 @@ const deleteRes = await supabase
             <strong className="text-slate-700">Save Draft</strong> keeps the
             docket editable and does not send approval emails.{" "}
             <strong className="text-slate-700">Submit for Approval</strong>{" "}
-            saves the latest changes first, then starts the BC approval
-            workflow.
+            saves the latest changes first, then follows the project approval
+            settings.
           </div>
         )}
 

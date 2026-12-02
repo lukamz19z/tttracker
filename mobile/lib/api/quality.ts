@@ -499,6 +499,7 @@ export async function updateDefect(
     leg?:string|null;
     issueTypeId?: string | null;
     memberNumber?: string | null;
+    memberNumbers?: string[];
     segment?: string | null;
     drawingNumber?: string | null;
     description?: string;
@@ -572,6 +573,7 @@ export async function updateRevisionItem(
     otherIssueText?: string | null;
     towerSegment?: string | null;
     memberNumber?: string | null;
+    memberNumbers?: string[];
     drawingNumber?: string | null;
     finding?: string | null;
     rectificationComment?: string | null;

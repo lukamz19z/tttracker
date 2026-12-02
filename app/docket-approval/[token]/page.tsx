@@ -67,6 +67,7 @@ type ApprovalResponse = {
     leadingHand: string | null;
     bcRepresentative: string | null;
     bcRepresentativeEmail: string | null;
+    internalReviewRequired: boolean;
     bcApprovedBy: string | null;
     bcApprovedEmail: string | null;
     bcApprovedAt: string | null;
@@ -562,8 +563,8 @@ export default function ClientDailyDocketApprovalPage() {
                   subvalue={docket.bcRepresentativeEmail || undefined}
                 />
                 <SummaryBlock
-                  label="BC Approved By"
-                  value={docket.bcApprovedBy || "—"}
+                  label="Internal Review"
+                  value={docket.internalReviewRequired ? (docket.bcApprovedBy || "Pending") : "Not Required"}
                   subvalue={
                     [
                       docket.bcApprovedEmail,

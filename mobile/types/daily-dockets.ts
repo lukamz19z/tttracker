@@ -504,6 +504,8 @@ export type ResolvedMobileTowerProgress = {
   rawMhPerTonne?: number | null; productionMhPerTonne?: number | null;
 };
 export type DailyDocketEditorPayload = {
+  /** Resources that failed independently during a new docket setup refresh. */
+  setupFailures?: string[];
   resolvedDefaults: { prestartMinutes: string; lunchBreakMinutes: string };
   recommendedDocketDate: string;
   productivityTowers: { id: string; weightTonnes: number | null; baselinePercent: number }[];

@@ -1321,7 +1321,9 @@ export function generateDailyDocketPdf(data: DailyDocketPdfData): Uint8Array {
     data.docket.bc_signature_data_url,
   );
 
-  if (text(data.docket.bc_approved_name) || text(data.docket.bc_approved_at)) {
+  const internalReviewRequired = data.docket.internal_review_required_at_submission !== false;
+  const clientApprovalRequired = data.docket.client_approval_required_at_submission !== false;
+  if (internalReviewRequired && (text(data.docket.bc_approved_name) || text(data.docket.bc_approved_at))) {
     signatureCard(
       "BC Approval",
       data.docket.bc_approved_name,
@@ -1330,9 +1332,13 @@ export function generateDailyDocketPdf(data: DailyDocketPdfData): Uint8Array {
       data.docket.bc_reviewer_signature_data_url ||
         data.docket.bc_approval_signature_data_url,
     );
+  } else if (!internalReviewRequired) {
+    callout("Internal Review", "Not Required", "green");
   }
 
-  if (state === "FINAL") {
+  if (!clientApprovalRequired) {
+    callout("Client Approval", "Not Required", "green");
+  } else if (state === "FINAL") {
     signatureCard(
       "Client Approval",
       data.docket.client_approved_name || data.docket.client_rep_name,

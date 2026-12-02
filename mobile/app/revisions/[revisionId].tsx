@@ -2,6 +2,7 @@ import { FieldFindingCard } from "@/components/quality/FieldFindingCard";
 import { deleteLocalQualityPhoto } from "@/lib/offline/quality-photo-deletion";
 import { QualitySwipeViewer, QualityFindingEvidenceViewer, type GalleryPhoto } from "@/components/quality/QualityEvidenceGallery";
 import { fieldListRows, filterFieldRows, groupFieldRows, fieldStateKey } from "../../../lib/quality/field-list";
+import { qualityLegLabel } from "../../../lib/quality/leg";
 import { buildProjectRevisionStats, type RevisionStatRow } from "../../../lib/quality/revision-stats";
 import { materialRequirements, operationalDetailSummary, validateDetailValues, EMPTY_DETAIL_SCHEMA, type DetailValues } from "../../../lib/quality/operational-details";
 import { OperationalDetailFields } from "@/components/quality/OperationalDetailFields";
@@ -48,6 +49,8 @@ import {
 
 import { QualityPhotoPicker } from "@/components/quality/QualityPhotoPicker";
 import { RevisionMemberFields } from "@/components/quality/RevisionMemberFields";
+import { MemberMarksInput } from "@/components/quality/MemberMarksInput";
+import { memberMarksLabel, normalizeMemberMarks } from "../../lib/quality/member-marks";
 import { QualitySelector } from "@/components/quality/QualitySelector";
 import { QualityShell } from "@/components/quality/QualityShell";
 import { QualityStatusPill } from "@/components/quality/QualityStatusPill";
@@ -106,6 +109,7 @@ type FindingForm = {
   issueTypeId: string | null;
   otherIssueText: string;
   memberNumber: string;
+  memberNumbers: string[];
   drawingNumber: string;
   towerSegment: string;
   finding: string;
@@ -120,6 +124,7 @@ const BLANK_FINDING: FindingForm = {
   issueTypeId: null,
   otherIssueText: "",
   memberNumber: "",
+  memberNumbers: [],
   drawingNumber: "",
   towerSegment: "",
   finding: "",
@@ -332,12 +337,12 @@ export default function RevisionDetailScreen() {
 
   const fieldState = useQualityFieldState(fieldStateKey(profile?.userId || "", projectId, routeRevisionId));
   const pendingFieldItems = useMemo(() => (workspace?.findings || []).map(finding => ({
-    id: finding.clientMutationId, status: finding.status, fli_number: workspace?.serverItems?.[finding.clientMutationId]?.fli_number || "Pending FLI", source_type: "manual", issue_type_id: finding.issueTypeId === "__other__" ? null : finding.issueTypeId, other_issue_text: finding.otherIssueText, tower_segment: finding.towerSegment, member_number: finding.memberNumber, leg: finding.leg, assigned_flag: finding.assignedFlag, finding: finding.finding, rectification_comment: finding.rectificationComment, operational_details: finding.operationalDetails,
+    id: finding.clientMutationId, status: finding.status, fli_number: workspace?.serverItems?.[finding.clientMutationId]?.fli_number || "Pending FLI", source_type: "manual", issue_type_id: finding.issueTypeId === "__other__" ? null : finding.issueTypeId, other_issue_text: finding.otherIssueText, tower_segment: finding.towerSegment, member_number: finding.memberNumbers?.[0] || finding.memberNumber, member_numbers: finding.memberNumbers || [], leg: finding.leg, assigned_flag: finding.assignedFlag, finding: finding.finding, rectification_comment: finding.rectificationComment, operational_details: finding.operationalDetails,
   })), [workspace]);
   const fieldRows = useMemo(() => {
     const items = revisionItems.map(item => {
       const pending = [...(workspace?.pendingUpdates || []), ...queuedEdits].filter(edit=>edit.itemId===item.id).at(-1);
-      return pending ? { ...item, status: pending.status, operational_details: pending.operationalDetails ?? item.operational_details, issue_type_id: pending.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId, rectification_comment: pending.rectificationComment, pendingSync: true, pendingAttention: failedEditIds.includes(item.id) } : item;
+      return pending ? { ...item, status: pending.status, operational_details: pending.operationalDetails ?? item.operational_details, issue_type_id: pending.issueTypeId === undefined ? item.issue_type_id : pending.issueTypeId, member_numbers: pending.memberNumbers ?? item.member_numbers, member_number: pending.memberNumbers === undefined ? item.member_number : pending.memberNumbers[0] ?? null, rectification_comment: pending.rectificationComment, pendingSync: true, pendingAttention: failedEditIds.includes(item.id) } : item;
     });
     const localFiles = [...(workspace?.findings || []).flatMap(finding=>[...finding.beforePhotos.map(()=>({revision_item_id:finding.clientMutationId,file_role:"before_photo"})),...finding.afterPhotos.map(()=>({revision_item_id:finding.clientMutationId,file_role:"after_photo"}))]), ...queuedEdits.flatMap(edit=>[...(edit.beforePhotos || []).map(()=>({revision_item_id:edit.itemId,file_role:"before_photo"})),...edit.afterPhotos.map(()=>({revision_item_id:edit.itemId,file_role:"after_photo"}))])];
     return fieldListRows([...items, ...pendingFieldItems], data?.issueTypes || [], [...revisionFiles, ...localFiles]);
@@ -692,6 +697,7 @@ export default function RevisionDetailScreen() {
           leg: finding.leg, assignedFlag: finding.assignedFlag,
           towerSegment: finding.towerSegment,
           memberNumber: finding.memberNumber,
+          memberNumbers: finding.memberNumbers,
           drawingNumber: finding.drawingNumber,
           finding: finding.finding,
           operationalDetails: finding.operationalDetails,
@@ -841,6 +847,7 @@ export default function RevisionDetailScreen() {
           clean(findingForm.towerSegment) || null,
         memberNumber:
           clean(findingForm.memberNumber) || null,
+        memberNumbers: findingForm.memberNumbers,
         drawingNumber:
           clean(findingForm.drawingNumber) || null,
         finding:
@@ -1193,7 +1200,7 @@ export default function RevisionDetailScreen() {
                 <Pressable accessibilityRole="button" onPress={()=>setBulkPhase("before_photo")} style={[styles.compactAction,{backgroundColor:bulkPhase==="before_photo"?"#dbeafe":"white",borderColor:bulkPhase==="before_photo"?"#93c5fd":"#cbd5e1"}]}><Text style={{fontWeight:"800"}}>Before</Text></Pressable>
                 <Pressable accessibilityRole="button" onPress={()=>setBulkPhase("after_photo")} style={[styles.compactAction,{backgroundColor:bulkPhase==="after_photo"?"#dbeafe":"white",borderColor:bulkPhase==="after_photo"?"#93c5fd":"#cbd5e1"}]}><Text style={{fontWeight:"800"}}>After</Text></Pressable>
               </View>
-              <QualityPhotoPicker label={bulkPhase==="before_photo"?"Take Before photo":"Take After photo"} photos={bulkPickerPhotos} onChange={photos=>void acceptBulkCapture(photos)} prefix={`revision-${revisionItems[bulkIndex]?.fli_number||bulkIndex+1}`} context={{projectId,project:projectCode,tower:qualityTowerDisplay(tower?.name,workspace?.towerLabel,detail?.towerLabel),recordId:revisionItems[bulkIndex]?.id,reference:rectCode,phase:bulkPhase==="before_photo"?"BEFORE":"AFTER",segment:revisionItems[bulkIndex]?.tower_segment,leg:revisionItems[bulkIndex]?.leg,member:revisionItems[bulkIndex]?.member_number,drawing:revisionItems[bulkIndex]?.drawing_number,issue:revisionItems[bulkIndex]?.finding,timeZone:data?.project?.timezone}} />
+              <QualityPhotoPicker label={bulkPhase==="before_photo"?"Take Before photo":"Take After photo"} photos={bulkPickerPhotos} onChange={photos=>void acceptBulkCapture(photos)} prefix={`revision-${revisionItems[bulkIndex]?.fli_number||bulkIndex+1}`} context={{projectId,project:projectCode,tower:qualityTowerDisplay(tower?.name,workspace?.towerLabel,detail?.towerLabel),recordId:revisionItems[bulkIndex]?.id,reference:rectCode,phase:bulkPhase==="before_photo"?"BEFORE":"AFTER",segment:revisionItems[bulkIndex]?.tower_segment,leg:revisionItems[bulkIndex]?.leg,member:revisionItems[bulkIndex]?.member_number,members:revisionItems[bulkIndex]?.member_numbers,drawing:revisionItems[bulkIndex]?.drawing_number,issue:revisionItems[bulkIndex]?.finding,timeZone:data?.project?.timezone}} />
               {bulkError?<Text style={styles.error}>{bulkError}</Text>:null}
               <View style={styles.head}>
                 <Pressable accessibilityRole="checkbox" accessibilityState={{checked:bulkAutoAdvance}} onPress={()=>setBulkAutoAdvance(value=>!value)} style={{flex:1,minHeight:44,justifyContent:"center"}}><Text style={styles.meta}>{bulkAutoAdvance?"✓":"□"} Auto advance after local queue</Text></Pressable>
@@ -1253,10 +1260,8 @@ export default function RevisionDetailScreen() {
 
             <Text style={styles.meta}>
               {[
-                finding.memberNumber
-                  ? `Member ${finding.memberNumber}`
-                  : "",
-                finding.leg && `Leg ${finding.leg}`, finding.assignedFlag && `Flag ${finding.assignedFlag}`,
+                `Members: ${memberMarksLabel(finding.memberNumbers?.length ? finding.memberNumbers : finding.memberNumber)}`,
+                qualityLegLabel(finding.leg), finding.assignedFlag && `Flag ${finding.assignedFlag}`,
                 finding.towerSegment,
                 finding.drawingNumber
                   ? `Drawing ${finding.drawingNumber}`
@@ -1477,6 +1482,7 @@ export default function RevisionDetailScreen() {
                   ...current,
                   memberNumber:
                     clean(member.memberNumber),
+                  memberNumbers: normalizeMemberMarks([...current.memberNumbers, clean(member.memberNumber)]),
                   towerSegment:
                     clean(member.towerSegment) ||
                     current.towerSegment,
@@ -1485,6 +1491,7 @@ export default function RevisionDetailScreen() {
                 }))
               }
             />
+            <MemberMarksInput value={findingForm.memberNumbers} onChange={memberNumbers=>setFindingForm(current=>({...current,memberNumbers}))}/>
 
             <Text style={styles.label}>
               Finding details
@@ -1504,7 +1511,7 @@ export default function RevisionDetailScreen() {
 
             <QualityPhotoPicker
               label="Before photos"
-              context={{ timeZone:data?.project?.timezone,project:data?.project?.project_number, Tower: tower?.name || towerId, Revision: serverRevision?.revision_number || workspace?.serverRevisionNumber || serverRevision?.fli_number || "Pending RECT", "FLI #": "Pending FLI", Flag: findingForm.assignedFlag, Issue: selectedIssueLabel, Leg: findingForm.leg, Segment: findingForm.towerSegment, Member: findingForm.memberNumber, Drawing: findingForm.drawingNumber }}
+              context={{ timeZone:data?.project?.timezone,project:data?.project?.project_number, Tower: tower?.name || towerId, Revision: serverRevision?.revision_number || workspace?.serverRevisionNumber || serverRevision?.fli_number || "Pending RECT", "FLI #": "Pending FLI", Flag: findingForm.assignedFlag, Issue: selectedIssueLabel, Leg: findingForm.leg, Segment: findingForm.towerSegment, Member: findingForm.memberNumber, Members: findingForm.memberNumbers, Drawing: findingForm.drawingNumber }}
               photos={findingForm.beforePhotos}
               onChange={(beforePhotos) =>
                 setFindingForm((current) => ({
@@ -1518,7 +1525,7 @@ export default function RevisionDetailScreen() {
 
             <QualityPhotoPicker
               label="After photos"
-              context={{ timeZone:data?.project?.timezone,project:data?.project?.project_number, Tower: tower?.name || towerId, Revision: serverRevision?.revision_number || workspace?.serverRevisionNumber || serverRevision?.fli_number || "Pending RECT", "FLI #": "Pending FLI", Flag: findingForm.assignedFlag, Issue: selectedIssueLabel, Leg: findingForm.leg, Segment: findingForm.towerSegment, Member: findingForm.memberNumber, Drawing: findingForm.drawingNumber }}
+              context={{ timeZone:data?.project?.timezone,project:data?.project?.project_number, Tower: tower?.name || towerId, Revision: serverRevision?.revision_number || workspace?.serverRevisionNumber || serverRevision?.fli_number || "Pending RECT", "FLI #": "Pending FLI", Flag: findingForm.assignedFlag, Issue: selectedIssueLabel, Leg: findingForm.leg, Segment: findingForm.towerSegment, Member: findingForm.memberNumber, Members: findingForm.memberNumbers, Drawing: findingForm.drawingNumber }}
               photos={findingForm.afterPhotos}
               onChange={(afterPhotos) =>
                 setFindingForm((current) => ({

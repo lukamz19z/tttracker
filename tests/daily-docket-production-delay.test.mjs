@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   calculateLabourRows,
   calculateLabourTotals,
+  copyLabourRowWithoutDelay,
+  shouldUseLegacyWorkerDelayFallback,
 } from "../lib/dockets/calculations.ts";
 
 const noMobilisation = {
@@ -121,6 +123,49 @@ test("legacy worker delay is used only when a docket has no delay-event rows", (
 
   assert.equal(result[0].production_hours, "6.00");
   assert.equal(result[0].delay_hours, "2.00");
+});
+
+test("new and correction drafts ignore stale copied worker delay without event rows", () => {
+  const staleLabour = Array.from({ length: 10 }, (_, index) =>
+    worker(`Worker ${index + 1}`, 8, { delay_hours: 8, delay_reason: "rain" }),
+  );
+  const correction = calculateLabourTotals(staleLabour, [], noMobilisation, false);
+  assert.equal(correction.delayManhours, 0);
+  assert.equal(correction.productionManhours, 80);
+  assert.ok(correction.rows.every((row) => row.delay_hours === "" && row.delay_reason === ""));
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "draft" }), false);
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "draft", correction_state: true }), false);
+});
+
+test("Copy Previous keeps ten workers and resets all copied delay attribution", () => {
+  const previousWorkers = Array.from({ length: 10 }, (_, index) =>
+    worker(`Worker ${index + 1}`, 8, { delay_hours: 8, delay_reason: "rain" }),
+  );
+  const copiedWorkers = previousWorkers.map(copyLabourRowWithoutDelay);
+  const result = calculateLabourTotals(copiedWorkers, [], noMobilisation, false);
+  assert.equal(copiedWorkers.length, 10);
+  assert.ok(copiedWorkers.every((row) => row.delay_hours === 0 && row.delay_reason === ""));
+  assert.equal(result.delayManhours, 0);
+  assert.equal(result.rows.length, 10);
+  assert.equal(result.productionManhours, 80);
+});
+
+test("removing the only event clears attributed hours and recalculates Production MH", () => {
+  const withDelay = calculateLabourTotals(
+    [worker("Worker A", 8, { delay_hours: 8 })], [delay(8)], noMobilisation, false,
+  );
+  const afterRemoval = calculateLabourTotals(withDelay.rows, [], noMobilisation, false);
+  assert.equal(afterRemoval.rows[0].delay_hours, "");
+  assert.equal(afterRemoval.delayManhours, 0);
+  assert.equal(afterRemoval.rows[0].production_hours, "8.00");
+  assert.equal(afterRemoval.productionManhours, 8);
+});
+
+test("legacy worker delay fallback is limited to legacy workflow records", () => {
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "legacy", progress_model: "legacy" }), true);
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "legacy_final", progress_model: "legacy" }), true);
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "legacy_final", progress_model: "section_v2" }), false);
+  assert.equal(shouldUseLegacyWorkerDelayFallback({ approval_status: "final" }), false);
 });
 
 test("corrected production total remains the basis for primary and secondary tower shares", () => {

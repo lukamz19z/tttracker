@@ -40,6 +40,8 @@ type ProjectRow = {
   id: string;
   name: string;
   project_number: string | null;
+  docket_internal_review_required: boolean;
+  docket_client_approval_required: boolean;
 };
 
 type ApprovalUserRow = {
@@ -230,6 +232,9 @@ export default function DailyDocketApprovalSettingsPage() {
     DEFAULT_CLIENT_CONTENT,
   );
   const [savingClientContent, setSavingClientContent] = useState(false);
+  const [internalReviewRequired, setInternalReviewRequired] = useState(true);
+  const [clientApprovalRequired, setClientApprovalRequired] = useState(true);
+  const [savingStages, setSavingStages] = useState(false);
   const [canManage, setCanManage] = useState(false);
   const [message, setMessage] = useState<MessageState>(null);
 
@@ -256,7 +261,7 @@ export default function DailyDocketApprovalSettingsPage() {
         .maybeSingle(),
       supabase
         .from("projects")
-        .select("id, name, project_number")
+        .select("id, name, project_number, docket_internal_review_required, docket_client_approval_required")
         .eq("id", projectId)
         .single(),
     ]);
@@ -284,6 +289,8 @@ export default function DailyDocketApprovalSettingsPage() {
     }
 
     setProject(projectResult.data as ProjectRow);
+    setInternalReviewRequired(projectResult.data.docket_internal_review_required);
+    setClientApprovalRequired(projectResult.data.docket_client_approval_required);
 
     const [
       approvalUsersResult,
@@ -523,7 +530,7 @@ export default function DailyDocketApprovalSettingsPage() {
   async function saveApprovalReviewers() {
     if (!canManage || !projectId) return;
 
-    if (selectedReviewerIds.length === 0) {
+    if (internalReviewRequired && selectedReviewerIds.length === 0) {
       setMessage({
         tone: "error",
         text: "Select at least one BC Daily Docket reviewer.",
@@ -572,6 +579,35 @@ export default function DailyDocketApprovalSettingsPage() {
       });
     } finally {
       setSavingReviewers(false);
+    }
+  }
+
+  async function saveStages() {
+    if (!canManage || !projectId) return;
+    setSavingStages(true);
+    try {
+      const [reviewersResult, contactsResult] = await Promise.all([
+        internalReviewRequired
+          ? supabase.from("project_docket_approval_users").select("id").eq("project_id", projectId).eq("receives_bc_review", true).limit(1)
+          : Promise.resolve({ data: [{ id: "not_required" }], error: null }),
+        clientApprovalRequired
+          ? supabase.from("project_docket_contacts").select("id").eq("project_id", projectId).eq("active", true).eq("receives_approval", true).limit(1)
+          : Promise.resolve({ data: [{ id: "not_required" }], error: null }),
+      ]);
+      if (reviewersResult.error) throw new Error(reviewersResult.error.message);
+      if (contactsResult.error) throw new Error(contactsResult.error.message);
+      if (!reviewersResult.data?.length) throw new Error("Save an internal reviewer before requiring internal review.");
+      if (!contactsResult.data?.length) throw new Error("Save an active client approval contact before requiring client approval.");
+      const result = await supabase.from("projects").update({
+        docket_internal_review_required: internalReviewRequired,
+        docket_client_approval_required: clientApprovalRequired,
+      }).eq("id", projectId).select("id").single();
+      if (result.error) throw new Error(result.error.message);
+      setMessage({ tone: "success", text: "Daily Docket approval stages updated. Existing submissions keep their original requirements." });
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Could not save approval stages." });
+    } finally {
+      setSavingStages(false);
     }
   }
 
@@ -892,6 +928,29 @@ export default function DailyDocketApprovalSettingsPage() {
             {message.text}
           </section>
         ) : null}
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-950">Required approval stages</h2>
+              <p className="mt-1 text-sm text-slate-500">Every docket is submitted first. The selected stages are recorded on each docket at submission.</p>
+            </div>
+            <button type="button" onClick={() => void saveStages()} disabled={savingStages || !canManage}
+              className="rounded-xl bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">
+              {savingStages ? "Saving..." : "Save Stages"}
+            </button>
+          </div>
+          <div className="mt-5 grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-4 text-sm font-semibold">
+              <input type="checkbox" checked={internalReviewRequired} onChange={(event) => setInternalReviewRequired(event.target.checked)} disabled={!canManage} />
+              Internal review required
+            </label>
+            <label className="flex items-center gap-3 rounded-xl border border-slate-200 p-4 text-sm font-semibold">
+              <input type="checkbox" checked={clientApprovalRequired} onChange={(event) => setClientApprovalRequired(event.target.checked)} disabled={!canManage} />
+              Client approval required
+            </label>
+          </div>
+        </section>
 
         <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-col gap-4 border-b border-slate-200 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">

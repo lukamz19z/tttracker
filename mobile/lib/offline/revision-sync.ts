@@ -25,6 +25,7 @@ export type OfflineRevisionDraft = {
   otherIssueText?: string | null;
   towerSegment?: string | null;
   memberNumber?: string | null;
+  memberNumbers?: string[];
   drawingNumber?: string | null;
   finding: string;
   rectificationComment?: string | null;
@@ -54,7 +55,7 @@ export async function syncRevisionQueueRecord(record: QueueRecord) {
     clientMutationId: `legacy-finding:${payload.localId}`,
     projectId: payload.projectId, towerId: payload.towerId,
     issueTypeId: payload.issueTypeId || null, otherIssueText: payload.otherIssueText || null,
-    towerSegment: payload.towerSegment || null, memberNumber: payload.memberNumber || null,
+    towerSegment: payload.towerSegment || null, memberNumber: payload.memberNumber || null, memberNumbers: payload.memberNumbers || [],
     drawingNumber: payload.drawingNumber || null, finding: payload.finding,
     rectificationComment: payload.rectificationComment || null,
     status: "Open",

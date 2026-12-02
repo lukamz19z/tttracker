@@ -2,6 +2,7 @@ import { jsPDF } from "jspdf";
 import { formatQualityDateTime, qualityCaptureLabel } from "./date-time";
 import { sourceDateDisplay } from "./punchlist-import-values";
 import type { DetailValues } from "./operational-details";
+import { qualityLegLabel } from "./leg";
 
 export type RevisionPdfBranding = {
   logoDataUrl?: string | null;
@@ -51,6 +52,7 @@ export type RevisionPdfItem = {
   issueType: string;
   towerSegment?: string | null;
   memberNumber?: string | null;
+  memberNumbers?: string[] | null;
   drawingNumber?: string | null;
   operationalDetails?: DetailValues | null;
   operationalDetailFields?: {key:string;label:string;value:string}[];
@@ -317,7 +319,7 @@ export function generateRevisionPdf(data: RevisionPdfData): Uint8Array {
 
   const headers = ["Item", "Issue", "Segment", "Member", "Status"];
   const widths = [14, 68, 38, 36, 28];
-  const rowHeight = 8;
+  const headerHeight = 8;
   let x = margin;
   setFill([241, 245, 249]);
   setDraw(C.border);
@@ -326,32 +328,34 @@ export function generateRevisionPdf(data: RevisionPdfData): Uint8Array {
   setText(C.slate);
   headers.forEach((header, index) => {
     setFill([241, 245, 249]);
-    doc.rect(x, y, widths[index], rowHeight, "FD");
+    doc.rect(x, y, widths[index], headerHeight, "FD");
     doc.text(header, x + 2, y + 5);
     x += widths[index];
   });
-  y += rowHeight;
+  y += headerHeight;
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.8);
   for (const item of data.items) {
-    if (y > 270) {
-      doc.addPage();
-      drawHeader();
-      y = 43;
-    }
+    const memberText = (item.memberNumbers?.length ? item.memberNumbers : item.memberNumber ? [item.memberNumber] : []).join(", ") || "Not Assigned";
     const cells = [
       String(item.itemNumber).padStart(3, "0"),
       item.issueType || "Other",
       text(item.towerSegment) || "-",
-      text(item.memberNumber) || "-",
+      memberText,
       item.status,
     ];
+    const wrappedCells = cells.map((cell, index) => doc.splitTextToSize(cell, widths[index] - 3) as string[]);
+    const rowHeight = Math.max(8, ...wrappedCells.map(lines => lines.length * 3.2 + 2));
+    if (y + rowHeight > 270) {
+      doc.addPage();
+      drawHeader();
+      y = 43;
+    }
     x = margin;
-    cells.forEach((cell, index) => {
+    wrappedCells.forEach((wrapped, index) => {
       doc.rect(x, y, widths[index], rowHeight);
-      const wrapped = doc.splitTextToSize(cell, widths[index] - 3) as string[];
-      doc.text(wrapped.slice(0, 1), x + 1.5, y + 5);
+      doc.text(wrapped, x + 1.5, y + 4);
       x += widths[index];
     });
     y += rowHeight;
@@ -390,7 +394,7 @@ export function generateRevisionPdf(data: RevisionPdfData): Uint8Array {
     setDraw(C.border);
     doc.roundedRect(margin, iy, contentWidth, 44, 2, 2, "FD");
     keyValue(margin + 4, iy + 7, "Tower segment", text(item.towerSegment) || "-", 50);
-    keyValue(margin + 59, iy + 7, "Member", text(item.memberNumber) || "-", 38);
+    keyValue(margin + 59, iy + 7, item.memberNumbers?.length && item.memberNumbers.length > 1 ? "Members" : "Member", (item.memberNumbers?.length ? item.memberNumbers : item.memberNumber ? [item.memberNumber] : []).join(", ") || "Not Assigned", 38);
     keyValue(margin + 103, iy + 7, "Drawing", text(item.drawingNumber) || "-", 70);
     keyValue(
       margin + 4,
@@ -403,7 +407,7 @@ export function generateRevisionPdf(data: RevisionPdfData): Uint8Array {
     iy += 53;
 
     doc.setFontSize(8);
-    doc.text([item.itemReference && `FLI # ${item.itemReference}`, item.assignedFlag && `Flag: ${item.assignedFlag}`, item.leg && `Leg ${item.leg}`].filter(Boolean).join(" / "), margin, iy - 3);
+    doc.text([item.itemReference && `FLI # ${item.itemReference}`, item.assignedFlag && `Flag: ${item.assignedFlag}`, item.leg && qualityLegLabel(item.leg)].filter(Boolean).join(" / "), margin, iy - 3);
     iy += 3;
     const audit=[item.sourceType==="punchlist"?"Punchlist":"Manual",item.externalReference && `External: ${item.externalReference}`,item.sourceDate && `Source Date: ${sourceDateDisplay(item.sourceDate)}`,item.inspectorName && `Inspector: ${item.inspectorName}`,item.importedByLabel && `Imported By: ${item.importedByLabel}`,item.actionedBy && `Actioned by: ${item.actionedBy}`,item.actionedAt && formatQualityDateTime(item.actionedAt,data.timeZone)].filter(Boolean).join(" / ");
     const auditLines=doc.splitTextToSize(audit,contentWidth) as string[];doc.text(auditLines,margin,iy);iy+=auditLines.length*3.5+5;

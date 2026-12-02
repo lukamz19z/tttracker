@@ -345,10 +345,45 @@ export function mobilisationAppliesToWorker(
   );
 }
 
+/** Only pre-workflow records use stored labour delay attribution as a fallback.
+ * Drafts and corrections must derive delay MH from the current delay events.
+ */
+export function shouldUseLegacyWorkerDelayFallback(docket: {
+  approval_status?: unknown;
+  progress_model?: unknown;
+  correction_state?: unknown;
+} | null | undefined): boolean {
+  if (!docket || docket.correction_state === true) return false;
+  const status = String(docket.approval_status ?? "").trim().toLowerCase();
+  const progressModel = String(docket.progress_model ?? "").trim().toLowerCase();
+  const legacyWorkflow = status === "" || status === "legacy" || status === "legacy_final";
+  return legacyWorkflow && (progressModel === "" || progressModel === "legacy");
+}
+
+/** Copy reusable labour setup into a new docket without copying date-specific delay attribution. */
+export function copyLabourRowWithoutDelay(row: Partial<LabourCalculationRow>): LabourCalculationRow {
+  const copied: LabourCalculationRow = {
+    worker_name: String(row.worker_name ?? ""),
+    time_in: String(row.time_in ?? ""),
+    time_out: String(row.time_out ?? ""),
+    total_hours: row.total_hours ?? 0,
+    prestart_minutes: row.prestart_minutes ?? 0,
+    lunch_minutes: row.lunch_minutes ?? 0,
+    travel_in_minutes: row.travel_in_minutes ?? 0,
+    travel_out_minutes: row.travel_out_minutes ?? 0,
+    mobilisation_hours: row.mobilisation_hours ?? 0,
+    delay_hours: 0,
+    delay_reason: "",
+    production_hours: 0,
+  };
+  return { ...copied, production_hours: calculateProductionHours(copied) };
+}
+
 export function calculateLabourRows(
   labourRows: LabourCalculationRow[],
   delays: DelayCalculationRow[],
   mobilisation: MobilisationCalculation,
+  allowLegacyWorkerDelayFallback = true,
 ): LabourCalculationRow[] {
   return labourRows.map((row) => {
     // Delay event rows are authoritative when present. Older dockets may only
@@ -356,7 +391,7 @@ export function calculateLabourRows(
     // a legacy fallback instead of erasing it or counting both sources.
     const appliedDelayHours = delays.length
       ? delayHoursForWorker(row.worker_name, delays)
-      : toNumber(row.delay_hours);
+      : allowLegacyWorkerDelayFallback ? toNumber(row.delay_hours) : 0;
 
     const mobilisationMinutes = mobilisationAppliesToWorker(
       row.worker_name,
@@ -385,11 +420,13 @@ export function calculateLabourTotals(
   labourRows: LabourCalculationRow[],
   delays: DelayCalculationRow[],
   mobilisation: MobilisationCalculation,
+  allowLegacyWorkerDelayFallback = true,
 ): LabourTotals {
   const rows = calculateLabourRows(
     labourRows,
     delays,
     mobilisation,
+    allowLegacyWorkerDelayFallback,
   );
 
   const workerRows = rows.filter((row) => row.worker_name.trim());

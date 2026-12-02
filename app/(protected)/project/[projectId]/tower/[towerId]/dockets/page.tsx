@@ -7,6 +7,8 @@ import { createSupabaseBrowser } from "@/lib/supabase";
 import TowerHeader from "@/components/towers/TowerHeader";
 import {
   calculateProgressTotals,
+  normalizeWorkerName,
+  shouldUseLegacyWorkerDelayFallback,
   type LegacyProgressCalculationRow,
   type SectionV2CalculationRow,
 } from "@/lib/dockets/calculations";
@@ -51,6 +53,14 @@ type DocketRecord = {
   approval_status?: string | null;
   draft_sharepoint_web_url?: string | null;
   final_sharepoint_web_url?: string | null;
+  final_email_sent_at?: string | null;
+  final_delivery_error?: string | null;
+  final_pdf_file_name?: string | null;
+  approval_revision?: number | null;
+  correction_state?: boolean | null;
+  correction_reason?: string | null;
+  correction_previous_revision?: number | null;
+  internal_review_required_at_submission?: boolean | null;
   bc_approved_name?: string | null;
   client_approved_name?: string | null;
 };
@@ -270,11 +280,11 @@ function getStatusLabel(status: WorkflowStatus) {
     legacy: "In Progress",
     legacy_final: "Approved",
     draft: "In Progress",
-    submitted_bc: "Pending BC Approval",
+    submitted_bc: "Pending Internal Review",
     bc_changes_requested: "Changes Required",
     client_pending: "Pending Client Approval",
     client_changes_requested: "Changes Required",
-    final: "Approved",
+    final: "Final",
   };
 
   return labels[status];
@@ -817,22 +827,32 @@ export default function TowerDocketsPage() {
       totals[row.docket_id].travel +=
         (safeNumber(row.travel_in_minutes, 0) + safeNumber(row.travel_out_minutes, 0)) / 60;
       totals[row.docket_id].prestartHours += safeNumber(row.prestart_minutes, 0) / 60;
-      totals[row.docket_id].delay += safeNumber(row.delay_hours, 0);
       if (row.worker_name?.trim()) totals[row.docket_id].workers += 1;
     });
 
+    const docketIdsWithDelayEvents = new Set(delayRows.map((row) => row.docket_id));
     delayRows.forEach((row) => {
       if (!totals[row.docket_id]) return;
 
       const delayHours = safeNumber(row.delay_hours, 0);
-      const people =
-        row.applies_to === "selected_workers" ? row.worker_names?.length || 0 : 1;
-
       totals[row.docket_id].delayEvents += delayHours;
+      const workers = Array.from(new Set(labourRows
+        .filter((labour) => labour.docket_id === row.docket_id && labour.worker_name?.trim())
+        .map((labour) => normalizeWorkerName(String(labour.worker_name)))));
+      const selected = new Set((row.worker_names ?? []).map(normalizeWorkerName));
+      const affectedWorkers = row.applies_to === "selected_workers"
+        ? workers.filter((name) => selected.has(name)).length
+        : workers.length;
+      totals[row.docket_id].delay += delayHours * affectedWorkers;
+    });
 
-      if (totals[row.docket_id].delay === 0) {
-        totals[row.docket_id].delay += delayHours * Math.max(people, 1);
-      }
+    // Worker delay_hours is retained only for genuinely old workflow records
+    // with no event rows. Drafts and correction drafts are event-driven.
+    dockets.forEach((docket) => {
+      if (docketIdsWithDelayEvents.has(docket.id) || !shouldUseLegacyWorkerDelayFallback(docket)) return;
+      totals[docket.id].delay = labourRows
+        .filter((row) => row.docket_id === docket.id)
+        .reduce((sum, row) => sum + safeNumber(row.delay_hours, 0), 0);
     });
 
     plantRows.forEach((row) => {
@@ -931,9 +951,42 @@ export default function TowerDocketsPage() {
       const response = await fetch(`/api/daily-dockets/${id}/submit-bc`, { method: "POST" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not submit docket.");
+      if (result.warning) alert(result.warning);
       await fetchData();
     } catch (e) { alert(e instanceof Error ? e.message : "Could not submit docket."); }
     finally { setWorkflowBusyId(null); }
+  }
+
+  async function retryDocketDelivery(id: string, action: "final-delivery" | "client-invitations") {
+    setWorkflowBusyId(id);
+    try {
+      const response = await fetch(`/api/daily-dockets/${id}/${action}`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Daily Docket delivery could not be retried.");
+      await fetchData();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Daily Docket delivery could not be retried.");
+    } finally {
+      setWorkflowBusyId(null);
+    }
+  }
+
+  async function reopenForCorrection(id: string) {
+    const reason = window.prompt("Why does this Final Daily Docket need correction?")?.trim() ?? "";
+    if (!reason) return;
+    setWorkflowBusyId(id);
+    try {
+      const response = await fetch(`/api/daily-dockets/${id}/correction`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not reopen docket for correction.");
+      await fetchData();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not reopen docket for correction.");
+    } finally {
+      setWorkflowBusyId(null);
+    }
   }
 
   async function deleteDocket(id: string) {
@@ -1151,6 +1204,11 @@ export default function TowerDocketsPage() {
                                 className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${getSharePointClasses(docket.sharepoint_sync_status)}`}
                               >
                                 {getSharePointLabel(docket.sharepoint_sync_status)}
+                              </span>
+                            )}
+                            {docket.correction_state && (
+                              <span className="inline-flex rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
+                                Correction of R{String(docket.correction_previous_revision ?? docket.approval_revision ?? 1).padStart(2, "0")}
                               </span>
                             )}
                           </div>
@@ -1435,10 +1493,33 @@ export default function TowerDocketsPage() {
                             </Link>
                           )}
 
+                          {status === "final" && canReviewBc && (
+                            <button type="button" disabled={workflowBusyId === docket.id}
+                              onClick={() => void reopenForCorrection(docket.id)}
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 disabled:opacity-60">
+                              {workflowBusyId === docket.id ? "Reopening…" : "Reopen for Correction"}
+                            </button>
+                          )}
+
                           {status === "submitted_bc" && !canReviewBc && (
                             <div className="flex items-center justify-center rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-center text-sm font-semibold text-blue-700">
                               Pending Authorised Review
                             </div>
+                          )}
+
+                          {status === "final" && docket.internal_review_required_at_submission !== null && docket.internal_review_required_at_submission !== undefined && !docket.final_email_sent_at && (
+                            <button type="button" disabled={workflowBusyId === docket.id}
+                              onClick={() => void retryDocketDelivery(docket.id, "final-delivery")}
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 disabled:opacity-60">
+                              {workflowBusyId === docket.id ? "Retrying…" : "Retry final PDF/email"}
+                            </button>
+                          )}
+                          {status === "client_pending" && docket.internal_review_required_at_submission === false && (
+                            <button type="button" disabled={workflowBusyId === docket.id}
+                              onClick={() => void retryDocketDelivery(docket.id, "client-invitations")}
+                              className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 disabled:opacity-60">
+                              {workflowBusyId === docket.id ? "Checking…" : "Check client requests"}
+                            </button>
                           )}
 
                           {["legacy","draft","bc_changes_requested","client_changes_requested"].includes(status) && (
@@ -1456,7 +1537,7 @@ export default function TowerDocketsPage() {
                             className="block text-center border border-slate-300 bg-white text-slate-800 px-4 py-3 rounded-xl text-sm font-semibold hover:bg-slate-50"
                           >
                             {status === "final" || status === "legacy_final"
-                              ? "View Final PDF"
+                              ? `View Final PDF · R${String(docket.approval_revision ?? 1).padStart(2, "0")}`
                               : status === "client_pending"
                               ? "View Draft PDF"
                               : "View Docket PDF"}

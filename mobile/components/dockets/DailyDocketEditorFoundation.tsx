@@ -1,4 +1,5 @@
 import { getDailyDocketEditor } from "@/lib/api/daily-dockets";
+import { withDocketSetupTimeout } from "@/lib/dockets/setup-cache";
 import { calculateDailyProductivity } from "@/lib/dockets/productivity";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -62,6 +63,8 @@ type DailyDocketEditorFoundationProps = {
   saving?: boolean;
   submitting?: boolean;
   disabled?: boolean;
+  crewDataState?: "ready" | "empty" | "loading" | "unavailable";
+  onRetryCrew?: () => void;
 };
 
 type SelectOption = {
@@ -354,6 +357,8 @@ function SelectField({
   options,
   onSelect,
   disabled = false,
+  emptyMessage,
+  onRetry,
 }: {
   label: string;
   value: string;
@@ -361,6 +366,8 @@ function SelectField({
   options: SelectOption[];
   onSelect: (value: string) => void;
   disabled?: boolean;
+  emptyMessage?: string;
+  onRetry?: () => void;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -429,6 +436,18 @@ function SelectField({
               style={styles.modalList}
               contentContainerStyle={styles.modalListContent}
             >
+              {!options.length ? (
+                <View style={{ padding: 18, gap: 12, alignItems: "center" }}>
+                  <Text style={{ color: "#475569", textAlign: "center" }}>
+                    {emptyMessage || "No options available."}
+                  </Text>
+                  {onRetry ? (
+                    <Pressable accessibilityRole="button" onPress={onRetry} style={{ paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10, backgroundColor: "#eff6ff" }}>
+                      <Text style={{ color: "#1d4ed8", fontWeight: "800" }}>Retry</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
               {options.map((option) => {
                 const active = option.value === value;
 
@@ -669,6 +688,8 @@ export function DailyDocketEditorFoundation({
   saving = false,
   submitting = false,
   disabled = false,
+  crewDataState = "loading",
+  onRetryCrew,
 }: DailyDocketEditorFoundationProps) {
   const [bulkIn, setBulkIn] = useState("");
   const [bulkOut, setBulkOut] = useState("");
@@ -918,6 +939,7 @@ export function DailyDocketEditorFoundation({
     if (!crew) return;
 
     setCrewLoading(true);
+    try {
 
     const members = payload.employees
       .filter(
@@ -944,10 +966,10 @@ export function DailyDocketEditorFoundation({
     let assetWarning = "";
 
     try {
-      const [plantResult, vehicleResult] = await Promise.all([
+      const [plantResult, vehicleResult] = await withDocketSetupTimeout(Promise.all([
         supabase.from("plant_assets").select("*"),
         supabase.from("vehicle_assets").select("*"),
-      ]);
+      ]), 15_000, "crew assets");
 
       if (plantResult.error) {
         assetWarning = plantResult.error.message;
@@ -1075,13 +1097,14 @@ export function DailyDocketEditorFoundation({
       },
     });
 
-    setCrewLoading(false);
-
     if (assetWarning) {
       Alert.alert(
         "Crew selected",
         `Crew ${clean(crew.crew_number) || clean(crew.crew_name)} workers were loaded, but one or more assigned assets could not be loaded.\n\n${assetWarning}`,
       );
+    }
+    } finally {
+      setCrewLoading(false);
     }
   };
 
@@ -1500,6 +1523,12 @@ export function DailyDocketEditorFoundation({
           value={draft.selectedCrewId}
           placeholder="Select crew"
           options={crewOptions}
+          emptyMessage={crewDataState === "empty"
+            ? "No crews configured for this project."
+            : crewDataState === "loading"
+              ? "Loading crews…"
+              : "Crew data is unavailable. Retry when online."}
+          onRetry={crewDataState === "unavailable" ? onRetryCrew : undefined}
           disabled={locked}
           onSelect={(selectedCrewId) =>
             void applyCrewSelection(selectedCrewId)

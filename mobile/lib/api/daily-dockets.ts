@@ -7,7 +7,7 @@
 // Nothing in the current Daily Dockets screen imports this file yet, so adding
 // Batch 1 does not change the existing app behaviour.
 
-import { apiFetch, apiRequestTrace } from "@/lib/api/client";
+import { apiFetch, apiRequestTrace, ApiRequestError } from "@/lib/api/client";
 import { classifyBackendFailure } from "../../../lib/backend-resilience";
 import type {
   DailyDocketDraft,
@@ -93,6 +93,7 @@ export async function getDailyDocketEditor(
     docketDate?: string | null;
     copyPrevious?: boolean;
     bootstrap?: "core";
+    signal?: AbortSignal;
   },
 ) {
   const response = await apiFetch(
@@ -109,12 +110,26 @@ export async function getDailyDocketEditor(
         bootstrap: params.bootstrap,
       },
     )}`,
+    { signal: params.signal, timeoutMs: 15_000 },
   );
 
-  return readJson<DailyDocketEditorPayload>(
-    response,
-    "Daily Docket editor data could not be loaded.",
-  );
+  if (typeof __DEV__ !== "undefined" && __DEV__) console.info("[docket-open] editor-http", {
+    status: response.status,
+    ok: response.ok,
+    trace: apiRequestTrace(response),
+    projectId: params.projectId,
+    towerId: params.towerId,
+  });
+
+  try {
+    return await readJson<DailyDocketEditorPayload>(
+      response,
+      "Daily Docket editor data could not be loaded.",
+    );
+  } catch (error) {
+    if (!response.ok) throw new ApiRequestError(error instanceof Error ? error.message : String(error), response.status);
+    throw error;
+  }
 }
 
 export async function getPreviousDailyDocketSnapshot(params: {

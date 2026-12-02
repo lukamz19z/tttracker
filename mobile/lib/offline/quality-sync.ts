@@ -78,6 +78,7 @@ export type OfflineRevisionCreate = {
     otherIssueText: string | null;
     towerSegment: string | null;
     memberNumber: string | null;
+    memberNumbers?: string[];
     drawingNumber: string | null;
     finding: string;
     rectificationComment: string | null;
@@ -94,6 +95,7 @@ export type OfflineRevisionCreate = {
     otherIssueText: string | null;
     towerSegment: string | null;
     memberNumber: string | null;
+    memberNumbers?: string[];
     drawingNumber: string | null;
     finding: string;
     rectificationComment: string | null;
@@ -115,6 +117,7 @@ export type OfflineRevisionItemCreate = {
   otherIssueText: string | null;
   towerSegment: string | null;
   memberNumber: string | null;
+  memberNumbers?: string[];
   drawingNumber: string | null;
   finding: string;
   rectificationComment: string | null;
@@ -128,6 +131,7 @@ export type OfflineRevisionItemUpdate = {
   issueTypeId?: string | null;
   towerSegment?: string | null;
   memberNumber?: string | null;
+  memberNumbers?: string[];
   drawingNumber?: string | null;
   beforePhotos?: LocalQualityPhoto[];
   expectedVersion?: number;
@@ -591,7 +595,7 @@ async function syncRevisionItemUpdate(
   const details=await apiJson<{item:{record_version:number}}>(endpoint,{method:"PATCH",body:JSON.stringify({
     expectedVersion:payload.expectedVersion,clientMutationId:`${payload.clientMutationId}:details`,
     leg:payload.leg,assignedFlag:payload.assignedFlag,rectificationComment:payload.rectificationComment,
-    towerSegment:payload.towerSegment,memberNumber:payload.memberNumber,drawingNumber:payload.drawingNumber,
+    towerSegment:payload.towerSegment,memberNumber:payload.memberNumber,memberNumbers:payload.memberNumbers,drawingNumber:payload.drawingNumber,
     operationalDetails:payload.operationalDetails,issueTypeId:payload.issueTypeId,
   })});
   await uploadPhotos({projectId:payload.projectId,towerId:payload.towerId,revisionId:payload.revisionId,revisionItemId:payload.itemId,role:"before_photo",photos:payload.beforePhotos || []});

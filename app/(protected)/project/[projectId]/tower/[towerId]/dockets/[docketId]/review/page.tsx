@@ -29,6 +29,7 @@ type DocketRow = {
   rate_type: string | null;
   approval_status: string | null;
   approval_revision: number | null;
+  client_approval_required_at_submission: boolean | null;
   progress_model: string | null;
   assembly_percent: number | null;
   erection_percent: number | null;
@@ -194,6 +195,7 @@ type ReviewResponse = {
   success?: boolean;
   status?: string;
   error?: string;
+  warning?: string | null;
 };
 
 type ChangeCategory =
@@ -335,7 +337,7 @@ function titleCase(value: string | null | undefined) {
 function statusLabel(value: string | null) {
   switch (value) {
     case "submitted_bc":
-      return "Pending BC Approval";
+      return "Pending Internal Review";
     case "bc_changes_requested":
     case "client_changes_requested":
       return "Changes Required";
@@ -343,7 +345,7 @@ function statusLabel(value: string | null) {
       return "Pending Client Approval";
     case "final":
     case "legacy_final":
-      return "Approved";
+      return "Final";
     default:
       return "In Progress";
   }
@@ -604,6 +606,7 @@ export default function DailyDocketBcReviewPage() {
               bc_signature_data_url,
               bc_signed_at,
               bc_submitted_at,
+              client_approval_required_at_submission,
               bc_approved_at,
               bc_approved_name,
               bc_approved_email,
@@ -779,7 +782,7 @@ export default function DailyDocketBcReviewPage() {
           );
         }
 
-        if (clientContentDefaultsRes.error || clientContentSnapshotRes.error) {
+        if ((docketRes.data as DocketRow).client_approval_required_at_submission !== false && (clientContentDefaultsRes.error || clientContentSnapshotRes.error)) {
           throw new Error(
             "Client docket content settings could not be loaded. Run the Daily Docket client-content migration before reviewing this docket.",
           );
@@ -1071,7 +1074,7 @@ export default function DailyDocketBcReviewPage() {
     }
 
     if (action === "approve") {
-      if (!clientContentLoaded || clientContentKeys.length === 0) {
+      if (docket.client_approval_required_at_submission !== false && (!clientContentLoaded || clientContentKeys.length === 0)) {
         setSubmitError(
           "Select at least one section to include in the client Daily Docket.",
         );
@@ -1158,11 +1161,12 @@ export default function DailyDocketBcReviewPage() {
           result?.error || "The Daily Docket review could not be completed.",
         );
       }
+      if (result?.warning) alert(result.warning);
 
       if (action === "approve") {
         setCompleted("approved");
         setDocket((prev) =>
-          prev ? { ...prev, approval_status: "client_pending" } : prev,
+          prev ? { ...prev, approval_status: result?.status || "client_pending" } : prev,
         );
       } else {
         setCompleted("changes_requested");
@@ -1242,7 +1246,9 @@ export default function DailyDocketBcReviewPage() {
 
             <p className="mx-auto mt-3 max-w-lg text-sm leading-6 text-slate-600">
               {completed === "approved"
-                ? "The BC approval has been recorded. The draft Daily Docket has been published and the configured client contacts have been sent their approval link."
+                ? docket.approval_status === "final"
+                  ? "Internal review is complete. This Daily Docket is final; the final PDF is being delivered to the submitter."
+                  : "Internal review is complete. The draft Daily Docket has been published and client contacts have been sent their approval link."
                 : "The Daily Docket has been returned to the preparer with the requested changes."}
             </p>
 
@@ -2427,7 +2433,7 @@ export default function DailyDocketBcReviewPage() {
                 </div>
               ) : null}
 
-              <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              {docket.client_approval_required_at_submission !== false && <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">
@@ -2481,7 +2487,7 @@ export default function DailyDocketBcReviewPage() {
                 <p className="mt-3 text-xs text-slate-500">
                   The selection is saved against this approval revision so later project-setting changes do not alter the historical issue.
                 </p>
-              </div>
+              </div>}
 
               <div className="mt-5">
                 <label

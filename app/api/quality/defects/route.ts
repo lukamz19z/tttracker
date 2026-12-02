@@ -5,6 +5,7 @@ import { resolveSystemUserIdentityById } from "@/lib/dockets/system-user-identit
 import { notifyDefectEvent } from "@/lib/quality/defect-notifications";
 import { assertProjectDefectRecipients, cleanDefectRecipientIds } from "@/lib/quality/defect-recipients";
 import { defectRequiredByToDb } from "@/lib/quality/defect-dates";
+import { normalizeQualityLegAssignment } from "@/lib/quality/leg";
 import {
   assertQualityProjectAccess,
   loadQualityProject,
@@ -93,8 +94,9 @@ export async function POST(request: Request) {
     const sourceDocketId = clean(body.sourceDocketId) || null;
     const requiredBy = defectRequiredByToDb(body.requiredBy);
     const notifyUserIds = cleanDefectRecipientIds(body.notifyUserIds);
-    const leg=clean(body.leg) || null;
-    if(leg && !["A","B","C","D"].includes(leg)) return NextResponse.json({error:"Select Leg A, B, C or D."},{status:400});
+    let leg:string|null;
+    try { leg=normalizeQualityLegAssignment(body.leg); }
+    catch(error) { return NextResponse.json({error:error instanceof Error?error.message:"Enter valid tower legs A, B, C or D."},{status:400}); }
 
     if (!projectId || !towerId) {
       return NextResponse.json(

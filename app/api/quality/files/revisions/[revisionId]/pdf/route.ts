@@ -165,7 +165,7 @@ export async function POST(request: Request, context: RouteContext) {
         service
           .from("tower_revision_items")
           .select(
-            "id,source_type,external_reference,source_date,inspector_name,imported_by_label,inspector_comment,actioned_by_label,actioned_at,item_number,fli_number,leg,assigned_flag,issue_type_id,other_issue_text,tower_segment,member_number,drawing_number,finding,rectification_comment,operational_details,status,before_taken_at,before_taken_by_label,after_taken_at,after_taken_by_label,sort_order",
+            "id,source_type,external_reference,source_date,inspector_name,imported_by_label,inspector_comment,actioned_by_label,actioned_at,item_number,fli_number,leg,assigned_flag,issue_type_id,other_issue_text,tower_segment,member_number,member_numbers,drawing_number,finding,rectification_comment,operational_details,status,before_taken_at,before_taken_by_label,after_taken_at,after_taken_by_label,sort_order",
           )
           .eq("revision_id", revision.id)
           .order("sort_order")
@@ -269,6 +269,7 @@ export async function POST(request: Request, context: RouteContext) {
           "Other",
         towerSegment: item.tower_segment,
         memberNumber: item.member_number,
+        memberNumbers: item.member_numbers || (item.member_number ? [item.member_number] : []),
         drawingNumber: item.drawing_number,
         operationalDetails:item.operational_details,
         operationalDetailFields:populatedDetailEntries(issueSchemaMap.get(item.issue_type_id)||null,item.operational_details),

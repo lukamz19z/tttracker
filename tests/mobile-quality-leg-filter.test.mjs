@@ -24,9 +24,11 @@ const findings = [
 
 test("All Legs leaves all other-scope matches; one leg matches normalized existing values", async () => {
   const readiness = await loadModule("../lib/quality/finding-readiness.ts");
-  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" } });
+  const legs = await loadModule("../lib/quality/leg.ts");
+  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" }, "./leg": legs });
   const rows = list.fieldListRows(findings, [], []);
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, section: "Common Body" }).map(row => row.item.id), ["a", "c", "n"]);
+  assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, leg: "" }).map(row => row.item.id), ["a", "c", "b", "n", "other"]);
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, leg: "A" }).map(row => row.item.id), ["a"]);
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, leg: "C" }).map(row => row.item.id), ["c"]);
   assert.equal(list.normalizeQualityLeg("Leg a"), "A");
@@ -35,7 +37,8 @@ test("All Legs leaves all other-scope matches; one leg matches normalized existi
 
 test("section, leg and status combine with AND; No Leg Assigned selects only empty legs", async () => {
   const readiness = await loadModule("../lib/quality/finding-readiness.ts");
-  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" } });
+  const legs = await loadModule("../lib/quality/leg.ts");
+  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" }, "./leg": legs });
   const rows = list.fieldListRows(findings, [], []);
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, section: "Common Body", leg: "C", status: "Open" }).map(row => row.item.id), ["c"]);
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, leg: list.NO_LEG_FILTER }).map(row => row.item.id), ["n"]);
@@ -43,7 +46,8 @@ test("section, leg and status combine with AND; No Leg Assigned selects only emp
 
 test("cached findings filter locally and the selected leg is persisted per user/project/revision", async () => {
   const readiness = await loadModule("../lib/quality/finding-readiness.ts");
-  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" } });
+  const legs = await loadModule("../lib/quality/leg.ts");
+  const list = await loadModule("../lib/quality/field-list.ts", { "./finding-readiness": readiness, "./punchlist": { punchlistFilterSection: item => item.tower_segment || "" }, "./leg": legs });
   const rows = list.fieldListRows(findings, [], []); // same cached array; no API dependency
   assert.deepEqual(list.filterFieldRows(rows, { ...list.DEFAULT_FIELD_STATE, leg: "B" }).map(row => row.item.id), ["b"]);
   const key = list.fieldStateKey("user-1", "project-1", "revision-1");
@@ -58,5 +62,7 @@ test("field controls expose a compact Leg filter and Rectification location show
   assert.match(controls, /label:"Leg"/);
   assert.match(controls, /All legs/);
   assert.match(controls, /No Leg Assigned/);
-  assert.match(rectification, /item\.leg \? `Leg \$\{item\.leg\}`/);
+  assert.match(rectification, /qualityLegLabel\(editLoaded \? leg : item\.leg\)/);
+  const sync = await readFile(new URL("../mobile/lib/offline/quality-sync.ts", import.meta.url), "utf8");
+  assert.match(sync, /leg:payload\.leg/);
 });

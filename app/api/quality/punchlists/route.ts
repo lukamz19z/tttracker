@@ -3,9 +3,10 @@ import { qualityWorkflowAccess } from "@/lib/quality/workflow-access";
 import { qualityApiError } from "@/lib/quality/server";
 import { atomicQualityError } from "@/lib/quality/atomic-error";
 import { qualityTowerDisplay } from "@/lib/quality/tower-label";
-import { matchPunchlistTowerSegment, punchlistFields, type PunchlistRow } from "@/lib/quality/punchlist";
+import { isPunchlistRowShape, matchPunchlistTowerSegment, normalizePunchlistLeg, type PunchlistRow } from "@/lib/quality/punchlist";
 import { resolveProjectTower, sourceDateToDb } from "@/lib/quality/punchlist-import-values";
 import { validateDetailValues, type DetailSchema } from "@/lib/quality/operational-details";
+import { normalizeQualityLegAssignment } from "@/lib/quality/leg";
 
 export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
@@ -14,7 +15,7 @@ export async function POST(request: Request) {
     const { projectId, sourceKey } = body;
     const { service, user, label } = await qualityWorkflowAccess(request, projectId, true);
     if (!projectId || typeof sourceKey !== "string" || !sourceKey.trim() || sourceKey.length > 200 || !Array.isArray(body.rows) || !body.rows.length || body.rows.length > 500) return NextResponse.json({ error: "Select a project, stable source/client key and 1 to 500 mapped rows." }, { status: 400 });
-    if(body.rows.some((row:unknown)=>!row || typeof row!=="object" || punchlistFields.some(key=>typeof (row as Record<string,unknown>)[key]!=="string")))return NextResponse.json({error:"Every mapped row must contain text values for the selected fields."},{status:400});
+    if(body.rows.some((row:unknown)=>!isPunchlistRowShape(row)))return NextResponse.json({error:"Every mapped row must contain text values for the selected fields."},{status:400});
     const [towers, revisions, existing,issueTypes] = await Promise.all([
       service.from("towers").select("id,name,extra_data").eq("project_id", projectId),
       service.from("tower_revisions").select("id,tower_id,revision_number,source_type,status").eq("project_id", projectId).in("status", ["Draft", "Open", "In Progress", "Ready for Review"]),
@@ -25,8 +26,8 @@ export async function POST(request: Request) {
     if ([towers.data?.length, revisions.data?.length, existing.data?.length,issueTypes.data?.length].some(count => count === 1000)) throw new Error("Punchlist preview exceeds the query page size. Narrow this import before continuing.");
     const errors: string[] = [], seen = new Set<string>();
     const resolutions:Record<string,string> = body.towerResolutions && typeof body.towerResolutions==="object" && !Array.isArray(body.towerResolutions) ? body.towerResolutions : {};
-    const rows = (body.rows as PunchlistRow[]).map((raw, index) => {
-      const row = { ...raw, rowKey:String(index+2) };
+    const rows = (body.rows as Array<Omit<PunchlistRow,"leg"> & {leg?:unknown}>).map((raw, index) => {
+      const row = { ...raw, leg:normalizePunchlistLeg(raw.leg), rowKey:String(index+2) } as PunchlistRow;
       const configured=issueTypes.data?.find(issue=>issue.name.trim().toLowerCase()===row.defectType.trim().toLowerCase());
       row.issueTypeId=configured?.id || "";
       row.operationalDetails=row.operationalDetails && typeof row.operationalDetails==="object" && !Array.isArray(row.operationalDetails)?row.operationalDetails:{};
@@ -38,7 +39,8 @@ export async function POST(request: Request) {
       if(configured){const detailError=validateDetailValues((configured.detail_schema||{fields:[]}) as DetailSchema,row.operationalDetails);if(detailError)errors.push(`Row ${index+2}: ${detailError}`);}
       else if(Object.keys(row.operationalDetails).length)errors.push(`Row ${index+2}: selected defect type does not match a configured project issue type; structured fields were not imported.`);
       if (row.inspector.includes("@")) errors.push(`Row ${index + 2}: Inspector must be a person name, not an email address.`);
-      if (row.leg && !["A", "B", "C", "D"].includes(row.leg)) errors.push(`Row ${index + 2}: choose Leg A, B, C or D.`);
+      try { row.leg=normalizeQualityLegAssignment(row.leg) || ""; }
+      catch (error) { errors.push(`Row ${index + 2}: ${error instanceof Error ? error.message : "Enter valid tower legs A, B, C or D."}`); }
       const date=sourceDateToDb(row.sourceDate,Boolean(body.confirm));
       if(date===null) errors.push(`Row ${index+2}: Source date must be DD/MM/YYYY.`);
       else row.sourceDate=date;
@@ -60,7 +62,7 @@ export async function POST(request: Request) {
       return [towerId,[...new Set((result.data||[]).map(row=>String(row.tower_segment||"").trim()).filter(Boolean))] as string[]] as const;
     }));
     const segmentsByTower=new Map(catalogs);
-    const importRows=rows.map(row=>({ ...row, sourceSection:row.segment, segment:matchPunchlistTowerSegment(row.segment,segmentsByTower.get(row.towerId)||[])||"" }));
+    const importRows=rows.map(row=>({ ...row, leg:row.leg || null, sourceSection:row.segment, segment:matchPunchlistTowerSegment(row.segment,segmentsByTower.get(row.towerId)||[])||"" }));
     const result = await service.rpc("import_v1_quality_punchlist", { p_project: projectId, p_actor: user.id, p_batch: body.batchId, p_request: { importedByLabel:label, sourceKey: sourceKey.trim(), filename: String(body.filename || "Punchlist"), sourceRevision: String(body.sourceRevision || ""), rows:importRows, targets: body.targets || {} } });
     if (result.error) { const error = atomicQualityError(result.error); return NextResponse.json({ error: error.message }, { status: error.status }); }
     return NextResponse.json({ results: result.data, batchId: body.batchId });

@@ -1,5 +1,6 @@
 import { automaticRetryDue, classifySyncError, safeSyncMessage } from "@/lib/offline/sync-errors";
 import { prepareRevisionQueue, qualityQueuePriority } from "@/lib/offline/revision-sync-plan";
+import { QUALITY_RECOVERY_DIAGNOSTIC_HOLD } from "@/lib/offline/quality-recovery-mode";
 import { getCache, setCache } from "@/lib/offline/db";
 import { manuallyOffline, setManualOffline } from "@/lib/offline/connectivity";
 import {
@@ -114,7 +115,7 @@ export function SyncProvider({ children }: PropsWithChildren) {
      * Queue inspection is local and cheap. Network inspection is only used to
      * keep the status accurate; refresh itself never starts another sync loop.
      */
-    await prepareRevisionQueue();
+    if (!QUALITY_RECOVERY_DIAGNOSTIC_HOLD) await prepareRevisionQueue();
     const [network, rows] = await Promise.all([
       Network.getNetworkStateAsync(),
       queueRows(),
@@ -129,6 +130,12 @@ export function SyncProvider({ children }: PropsWithChildren) {
   }, [applyQueueState]);
 
   const runSync = useCallback(async (manual: boolean) => {
+    // Recovery OTA: inspect status only. No queue normalization, retries,
+    // status updates, reconciliation, deletion, or photo cleanup.
+    if (QUALITY_RECOVERY_DIAGNOSTIC_HOLD) {
+      applyQueueState(await queueRows());
+      return;
+    }
     /*
      * Check the local queue first. If nothing is waiting there is no reason to
      * perform a network call or show a syncing state.

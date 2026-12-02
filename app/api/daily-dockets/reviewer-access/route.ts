@@ -4,6 +4,7 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 
 import { isConfiguredBcReviewer } from "@/lib/dockets/reviewers";
+import { hasV1FullAccess, userHasAccess } from "@/lib/access/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -80,11 +81,12 @@ export async function GET(request: Request) {
     }
 
     const service = createServiceClient();
-    const allowed = await isConfiguredBcReviewer(
-      service,
-      projectId,
-      user.id,
-    );
+    const [reviewer, fullAccess, approvalPermission] = await Promise.all([
+      isConfiguredBcReviewer(service, projectId, user.id),
+      hasV1FullAccess(service, user.id),
+      userHasAccess(service, user.id, "daily_dockets.approve"),
+    ]);
+    const allowed = reviewer || fullAccess || approvalPermission;
 
     return NextResponse.json({
       allowed,

@@ -3,7 +3,7 @@ import { revisionItemFli, revisionReference } from "./fli";
 import { loadQualityProject } from "./server";
 import { qualityTimeZone } from "./date-time";
 type Parent = Parameters<typeof revisionReference>[0];
-type Item = Parameters<typeof revisionItemFli>[0] & { assigned_flag?: string | null; leg?: string | null; tower_segment?: string | null; member_number?: string | null; drawing_number?: string | null; other_issue_text?: string | null };
+type Item = Parameters<typeof revisionItemFli>[0] & { assigned_flag?: string | null; leg?: string | null; tower_segment?: string | null; member_number?: string | null; member_numbers?: string[] | null; drawing_number?: string | null; other_issue_text?: string | null };
 export function defectEvidenceContext(defect:Record<string,unknown>,tower:string|null|undefined,issue:string|null|undefined) {
   return {kind:"defect",reference:defect.defect_number,tower,leg:defect.leg,assignedFlag:defect.assigned_flag || defect.client_reference,segment:defect.segment,member:defect.member_number,drawing:defect.drawing_number,issue};
 }
@@ -22,7 +22,7 @@ export async function loadDefectEvidenceContext(service:SupabaseClient,projectId
 export function revisionEvidenceContext(parent: Parent,item: Item,tower: string | null,issue: string | null | undefined) {
   return { reference:revisionReference(parent),fli:revisionItemFli(item),tower,
     assignedFlag:item.assigned_flag,leg:item.leg,segment:item.tower_segment,
-    member:item.member_number,drawing:item.drawing_number,issue:issue || item.other_issue_text };
+    member:item.member_number,members:item.member_numbers,drawing:item.drawing_number,issue:issue || item.other_issue_text };
 }
 /** Caller must enforce project access before loading evidence metadata. */
 export async function loadRevisionEvidenceContext(service: SupabaseClient, projectId: string, revisionId: string, itemId: string) {

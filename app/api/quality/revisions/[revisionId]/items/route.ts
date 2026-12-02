@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { assertQualityProjectAccess, qualityApiError, requireQualityUser } from "@/lib/quality/server";
 import { atomicQualityError } from "@/lib/quality/atomic-error";
 import { userHasAccess } from "@/lib/access/server";
+import { normalizeQualityLegAssignment } from "@/lib/quality/leg";
+import { normalizeMemberMarks } from "@/lib/quality/member-marks";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 export async function POST(request:Request,context:{params:Promise<{revisionId:string}>}) {
@@ -14,11 +16,20 @@ export async function POST(request:Request,context:{params:Promise<{revisionId:s
     let body;
     try {body=await request.json();}catch{return NextResponse.json({error:"Finding data must be valid JSON."},{status:400});}
     if(!body || typeof body!=="object" || typeof body.clientMutationId!=="string" || !body.clientMutationId.trim())return NextResponse.json({error:"A stable finding mutation ID is required."},{status:400});
+    if(Object.hasOwn(body,"memberNumber") && body.memberNumber!==null && typeof body.memberNumber!=="string")return NextResponse.json({error:"Member mark must be text."},{status:400});
+    if(Object.hasOwn(body,"memberNumbers") && (!Array.isArray(body.memberNumbers) || body.memberNumbers.some((value:unknown)=>typeof value!=="string")))return NextResponse.json({error:"Member marks must be a list of text values."},{status:400});
     const parent=await service.from("tower_revisions").select("project_id").eq("id",revisionId).maybeSingle();
     if(parent.error)throw new Error(parent.error.message);
     if(!parent.data)return NextResponse.json({error:"This Rectification has been deleted or is no longer available."},{status:404});
     await assertQualityProjectAccess({service,userId:user.id,role,projectId:parent.data.project_id});
-    const fields: Record<string, unknown>=Object.fromEntries(["issueTypeId","otherIssueText","leg","assignedFlag","towerSegment","memberNumber","drawingNumber","finding","rectificationComment"].map(key=>[key,typeof body[key]==="string"?body[key].trim():null]));
+    let leg:string|null;
+    try { leg=normalizeQualityLegAssignment(body.leg); }
+    catch(error) { return NextResponse.json({error:error instanceof Error?error.message:"Enter valid tower legs A, B, C or D."},{status:400}); }
+    const memberNumbers=normalizeMemberMarks(Object.hasOwn(body,"memberNumbers")?body.memberNumbers:body.memberNumber);
+    const fields: Record<string, unknown>=Object.fromEntries(["issueTypeId","otherIssueText","assignedFlag","towerSegment","drawingNumber","finding","rectificationComment"].map(key=>[key,typeof body[key]==="string"?body[key].trim():null]));
+    fields.memberNumbers=memberNumbers;
+    fields.memberNumber=memberNumbers[0]??null;
+    fields.leg=leg;
     if (Object.hasOwn(body,"operationalDetails")) fields.operationalDetails=body.operationalDetails;
     const {data,error}=await service.rpc("create_v1_revision_item_atomic",{p_revision_id:revisionId,p_project_id:parent.data.project_id,p_actor_id:user.id,p_mutation_id:body.clientMutationId.trim(),p_fields:fields});
     if(error){const result=atomicQualityError(error);console.warn("FLI allocation failed",{revisionId,code:error.code,duration:Date.now()-started});return NextResponse.json({error:result.message},{status:result.status});}
