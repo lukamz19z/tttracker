@@ -4,6 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createSupabaseBrowser } from "@/lib/supabase";
 import { loadTowerProgressForTowers, type ResolvedTowerProgress } from "@/lib/dockets/tower-progress";
+import { calculateTowerWeightMetrics } from "@/lib/dockets/daily-productivity";
+import { useAccess } from "@/components/access/access-provider";
+import TowerMetadataEditor from "@/components/towers/TowerMetadataEditor";
 
 type Tower = {
   id: string;
@@ -16,6 +19,7 @@ type Tower = {
   tower_no?: string | null;
   cover_photo_path?: string | null;
   extra_data?: Record<string, unknown> | null;
+  updated_at?: string | null;
 };
 
 type Props = {
@@ -30,6 +34,7 @@ type Props = {
     deliveryProgress: number;
     latestDocketDate: string | null;
   };
+  onTowerUpdated?: (tower: Tower) => void;
 };
 
 type DocketRow = {
@@ -177,8 +182,9 @@ function statusClass(status: string) {
   return "bg-slate-100 text-slate-700 border-slate-200";
 }
 
-export default function TowerHeader({ projectId, tower, resolvedProgress, summary }: Props) {
+export default function TowerHeader({ projectId, tower, resolvedProgress, summary, onTowerUpdated }: Props) {
   const supabase = useMemo(() => createSupabaseBrowser(), []);
+  const { can } = useAccess();
   const towerId = tower.id;
 
   const [fetchedAssemblyProgress, setAssemblyProgress] = useState(0);
@@ -218,20 +224,11 @@ export default function TowerHeader({ projectId, tower, resolvedProgress, summar
     return "Not Started";
   }, [overallProgress]);
 
-  const completedTonnes = useMemo(() => {
-    if (towerWeightTonnes === null) return null;
-    return towerWeightTonnes * (overallProgress / 100);
-  }, [towerWeightTonnes, overallProgress]);
-
-  const totalMhPerTonne = useMemo(() => {
-    if (!completedTonnes || completedTonnes <= 0) return null;
-    return totalHours / completedTonnes;
-  }, [totalHours, completedTonnes]);
-
-  const productionMhPerTonne = useMemo(() => {
-    if (!completedTonnes || completedTonnes <= 0) return null;
-    return productionHours / completedTonnes;
-  }, [productionHours, completedTonnes]);
+  const weightMetrics = useMemo(() => calculateTowerWeightMetrics({
+    weightTonnes: towerWeightTonnes, progressPercent: overallProgress,
+    rawManhours: totalHours, productionManhours: productionHours,
+  }), [towerWeightTonnes, overallProgress, totalHours, productionHours]);
+  const { completedTonnes, rawMhPerTonne: totalMhPerTonne, productionMhPerTonne } = weightMetrics;
 
   const coverUrl = tower.cover_photo_path
     ? supabase.storage.from("tower-photos").getPublicUrl(tower.cover_photo_path).data.publicUrl
@@ -462,6 +459,7 @@ export default function TowerHeader({ projectId, tower, resolvedProgress, summar
             <HeaderLink href={`/project/${projectId}/tower/${towerId}/defects`} label="Defects" />
             <HeaderLink href={`/project/${projectId}/tower/${towerId}/revisions`} label="Revision" />
             <HeaderLink href={`/project/${projectId}/tower/${towerId}/photos`} label="Photos" />
+            {can("projects.progress") && onTowerUpdated ? <TowerMetadataEditor projectId={projectId} tower={tower} onSaved={onTowerUpdated} /> : null}
           </div>
         </div>
 

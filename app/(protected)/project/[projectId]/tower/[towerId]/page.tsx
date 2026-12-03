@@ -6,6 +6,7 @@ import Link from "next/link";
 import { createSupabaseBrowser } from "@/lib/supabase";
 import TowerHeader from "@/components/towers/TowerHeader";
 import { loadTowerProgressForTowers, type ResolvedTowerProgress } from "@/lib/dockets/tower-progress";
+import { calculateTowerWeightMetrics } from "@/lib/dockets/daily-productivity";
 
 type Tower = {
   id: string;
@@ -18,6 +19,7 @@ type Tower = {
   tower_no?: string | null;
   extra_data?: Record<string, unknown> | null;
   cover_photo_path?: string | null;
+  updated_at?: string | null;
 };
 
 type DocketRow = {
@@ -772,9 +774,8 @@ export default function TowerOverviewPage() {
     }).length;
 
     const towerWeightTonnes = getTowerWeightFromExtraData(tower?.extra_data);
-    const completedTonnes = towerWeightTonnes !== null ? towerWeightTonnes * (computedProgress / 100) : null;
-    const rawMhPerTonne = completedTonnes && completedTonnes > 0 ? totalHours / completedTonnes : null;
-    const productionMhPerTonne = completedTonnes && completedTonnes > 0 ? productionHours / completedTonnes : null;
+    const weightMetrics = calculateTowerWeightMetrics({ weightTonnes: towerWeightTonnes, progressPercent: computedProgress, rawManhours: totalHours, productionManhours: productionHours });
+    const { completedTonnes, rawMhPerTonne, productionMhPerTonne } = weightMetrics;
 
     return {
       computedProgress,
@@ -941,7 +942,7 @@ export default function TowerOverviewPage() {
 
   return (
     <div className="min-h-screen bg-slate-100 p-4 md:p-6 lg:p-8 space-y-6">
-      <TowerHeader projectId={projectId} tower={towerForHeader} latestDate={stats.latestDate} resolvedProgress={resolvedProgress ?? undefined} summary={{ totalHours: stats.totalHours, productionHours: stats.productionHours, openDefects: stats.openDefects, deliveryProgress: deliveryStats.deliveryPercent, latestDocketDate: stats.latestDate }} />
+      <TowerHeader projectId={projectId} tower={towerForHeader} latestDate={stats.latestDate} resolvedProgress={resolvedProgress ?? undefined} summary={{ totalHours: stats.totalHours, productionHours: stats.productionHours, openDefects: stats.openDefects, deliveryProgress: deliveryStats.deliveryPercent, latestDocketDate: stats.latestDate }} onTowerUpdated={(updated) => setTower((current) => current ? { ...current, ...updated } : current)} />
 
       <div className="overflow-hidden rounded-[2rem] border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-800 px-5 py-5 text-white md:px-6">

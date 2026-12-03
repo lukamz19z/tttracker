@@ -7,6 +7,21 @@ export type ProductivityTower = {
   baselinePercent: number;
 };
 
+export function calculateTowerWeightMetrics(input: {
+  weightTonnes: number | null;
+  progressPercent: number;
+  rawManhours: number;
+  productionManhours: number;
+}) {
+  const progress = Number.isFinite(input.progressPercent) ? Math.max(0, Math.min(100, input.progressPercent)) : 0;
+  const completedTonnes = input.weightTonnes === null ? null : input.weightTonnes * progress / 100;
+  return {
+    completedTonnes,
+    rawMhPerTonne: completedTonnes !== null && completedTonnes > 0 ? input.rawManhours / completedTonnes : null,
+    productionMhPerTonne: completedTonnes !== null && completedTonnes > 0 ? input.productionManhours / completedTonnes : null,
+  };
+}
+
 /** Same field/value conventions as the V1 tower overview's imported weight. */
 export function towerWeightTonnes(extra: Record<string, unknown> | null | undefined): number | null {
   const entries = Object.entries(extra || {});
