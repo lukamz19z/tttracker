@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { createSupabaseBrowser } from "@/lib/supabase";
 import { useAccess } from "@/components/access/access-provider";
 import { loadTowerProgressForTowers, type ResolvedTowerProgress } from "@/lib/dockets/tower-progress";
+import TowerBodyExtensionReview from "@/components/towers/TowerBodyExtensionReview";
 
 type Tower = {
   id: string;
@@ -89,7 +90,7 @@ export default function TowersPage() {
   const projectId = params.projectId as string;
 
   const supabase = useMemo(() => createSupabaseBrowser(), []);
-  const { websiteRole } = useAccess();
+  const { websiteRole, can } = useAccess();
 
   const [towers, setTowers] = useState<Tower[]>([]);
   const [resolvedProgress, setResolvedProgress] = useState(new Map<string, ResolvedTowerProgress>());
@@ -99,8 +100,11 @@ export default function TowersPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("All");
   const role: UserRole = websiteRole;
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [towerRefreshKey, setTowerRefreshKey] = useState(0);
+  const loadedProjectIdRef = useRef<string | null>(null);
 
   const canManageTowers = role === "admin" || role === "editor";
+  const canReviewBodyExtension = can("projects.progress");
 
   useEffect(() => {
     if (!projectId) return;
@@ -108,7 +112,7 @@ export default function TowersPage() {
     let cancelled = false;
 
     async function run() {
-      setLoading(true);
+      if (loadedProjectIdRef.current !== projectId) setLoading(true);
       setProgressError("");
 
       const [towersRes, docketsRes] = await Promise.all([
@@ -127,6 +131,7 @@ export default function TowersPage() {
         setTowers([]);
         setResolvedProgress(new Map());
         setLoading(false);
+        loadedProjectIdRef.current = projectId;
         return;
       }
 
@@ -137,17 +142,18 @@ export default function TowersPage() {
       setTowers(loadedTowers);
       setResolvedProgress(progress);
       setLoading(false);
+      loadedProjectIdRef.current = projectId;
     }
 
     void run().catch((error: unknown) => {
       console.error(error);
-      if (!cancelled) { setProgressError("Tower progress could not be loaded. Refresh to try again."); setLoading(false); }
+      if (!cancelled) { setProgressError("Tower progress could not be loaded. Refresh to try again."); setLoading(false); loadedProjectIdRef.current = projectId; }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [projectId, supabase]);
+  }, [projectId, supabase, towerRefreshKey]);
 
   const progressByTower = useMemo(() => Object.fromEntries(
     [...resolvedProgress].map(([id, progress]) => [id, progress.totalProgressPercent]),
@@ -249,6 +255,17 @@ export default function TowersPage() {
         </div>
 
         <div className="flex gap-2 flex-wrap">
+          {canReviewBodyExtension ? (
+            <TowerBodyExtensionReview
+              projectId={projectId}
+              towers={towers}
+              canEdit={canReviewBodyExtension}
+              onTowerUpdated={(updated) => {
+                setTowers((current) => current.map((tower) => tower.id === updated.id ? { ...tower, ...updated } : tower));
+                setTowerRefreshKey((current) => current + 1);
+              }}
+            />
+          ) : null}
           {canManageTowers && towers.length > 0 && (
             <Link
               href={`/project/${projectId}/towers/new`}
