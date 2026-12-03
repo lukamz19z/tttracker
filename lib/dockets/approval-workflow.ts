@@ -32,8 +32,23 @@ export function docketStatusLabel(status: string | null | undefined) {
     case "client_pending": return "Pending Client Approval";
     case "final": case "legacy_final": return "Final";
     case "bc_changes_requested": case "client_changes_requested": return "Changes Requested";
-    default: return "Submitted";
+    default: return status?.trim()
+      ? status.trim().replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+      : "Status unavailable";
   }
+}
+
+/** Preserve any persisted V1 workflow value; use signature fields only for pre-workflow rows with no status. */
+export function resolveDocketWorkflowStatus(docket: {
+  approval_status?: string | null;
+  client_rep_name?: string | null;
+  signed_date?: string | null;
+}) {
+  const persisted = String(docket.approval_status ?? "").trim();
+  if (persisted) return persisted;
+  return docket.client_rep_name?.trim() && docket.signed_date?.trim()
+    ? "legacy_final"
+    : "legacy";
 }
 
 export function finalDeliveryState(docket: {

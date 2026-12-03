@@ -41,6 +41,9 @@ type DocketRow = {
   id: string;
   tower_id?: string | null;
   docket_date?: string | null;
+  approval_status?: string | null;
+  deleted_at?: string | null;
+  progress_model?: string | null;
   assembly_percent?: number | null;
   erection_percent?: number | null;
   raw_manhours?: number | null;
@@ -243,7 +246,7 @@ export default function TowerHeader({ projectId, tower, resolvedProgress, summar
       const [docketsRes, defectsRes, requiredBundlesRes, deliveriesRes] = await Promise.all([
         supabase
           .from("tower_daily_dockets")
-          .select("id,tower_id,docket_date,assembly_percent,erection_percent,raw_manhours,production_manhours")
+          .select("id,tower_id,docket_date,approval_status,deleted_at,progress_model,assembly_percent,erection_percent,raw_manhours,production_manhours")
           .eq("tower_id", towerId)
           .is("deleted_at", null)
           .order("docket_date", { ascending: false }),

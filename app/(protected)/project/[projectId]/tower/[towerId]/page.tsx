@@ -913,6 +913,15 @@ export default function TowerOverviewPage() {
       });
     }
 
+    if (resolvedProgress?.bodyExtensionConfiguration === "unconfirmed") {
+      rows.push({
+        id: "body-extension-unconfirmed",
+        title: "Body Extension configuration unconfirmed",
+        detail: "Potential Body Extension weighting remains included. Confirm the tower configuration in Edit Tower; use 0 when no Body Extension exists.",
+        tone: "amber",
+      });
+    }
+
     if (rows.length === 0) {
       rows.push({
         id: "all-clear",
@@ -923,7 +932,7 @@ export default function TowerOverviewPage() {
     }
 
     return rows;
-  }, [deliveryStats, stats, itcMetrics, projectId, towerId]);
+  }, [deliveryStats, stats, itcMetrics, projectId, towerId, resolvedProgress?.bodyExtensionConfiguration]);
 
   const extraFields = useMemo(() => {
     const extra = tower?.extra_data || {};

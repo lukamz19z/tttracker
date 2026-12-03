@@ -202,8 +202,8 @@ test("Quality offline revision can queue and retry sync with global crypto undef
 test("submit route returns current submitted state idempotently and schedules non-critical email after commit", async () => {
   const route = await read("app/api/daily-dockets/[docketId]/submit-bc/route.ts");
   const idempotentBranch = route.indexOf("if (isSubmittedDailyDocketStatus(docket.approval_status))");
-  const submittedState = route.indexOf('approval_status: "submitted_bc",');
-  const commit = route.lastIndexOf(".update({", submittedState);
+  const docketUpdateStart = route.indexOf("const { data: updatedDocket, error: updateError }");
+  const commit = route.indexOf(".update({", docketUpdateStart);
   const firstWorkflowInsert = route.indexOf('service.from("tower_docket_approvals").insert', commit);
   const after = route.indexOf("after(async () =>", commit);
   const response = route.indexOf("return NextResponse.json({", after);

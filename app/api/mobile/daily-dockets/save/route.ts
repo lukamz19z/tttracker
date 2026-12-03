@@ -1131,7 +1131,7 @@ export async function POST(request: Request) {
 
     const current = await mobileProgressContext(service, projectId, workedTowers);
     for (const tower of workedTowers) {
-      const next = Math.max(num(tower.progress), current.resolved.get(tower.id)?.totalProgressPercent || 0);
+      const next = current.resolved.get(tower.id)?.totalProgressPercent || 0;
       const { error } = await service.from("towers").update({ progress: Math.round(next), status: next >= 100 ? "Complete" : next > 0 ? "In Progress" : "Not Started", updated_at: new Date().toISOString() }).eq("id", tower.id).eq("project_id", projectId);
       if (error) throw new Error(`Daily docket saved, but tower progress could not be recalculated: ${error.message}`);
     }

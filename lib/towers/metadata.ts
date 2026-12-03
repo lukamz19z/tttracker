@@ -18,6 +18,10 @@ const RESERVED = new Set([
   "tower_height", "height", "tower weight (t)", "tower weight", "tower_weight",
   "towerweight", "structure total weights", "structure total weight", "weight",
   "total_weight", "steel weight",
+  "body extension", "body extensions", "body extension height", "body extension length",
+  "body extension qty", "body extension required", "body ext.", "body_ext_m",
+  "body_extension", "body_extensions", "body_extension_height", "be", "be height",
+  "has body extension", "has_body_extension",
 ]);
 
 function text(value: unknown) {
@@ -40,12 +44,18 @@ export function towerMetadataDraft(name: string | null, line: string | null, ext
   )?.[1];
   const weight = legacyWeight == null ? "" : String(legacyWeight);
   const match = weight.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+  const bodyExtensionValue = first(extra, ["Body Ext (m)", "BODY EXT (M)", "Body Ext", "Body Ext.", "body_ext", "body_ext_m", "Body Extension", "Body Extensions", "Body Extension Height", "Body Extension Length", "Body Extension Qty", "Body Extension Required", "body extension", "body_extension", "body_extensions", "body_extension_height", "BE", "BE Height", "has_body_extension"]);
+  const bodyExtension = /^(true|yes|y|included)$/i.test(bodyExtensionValue)
+    ? "Included"
+    : /^(false|no|n|none|nil|not required|not included)$/i.test(bodyExtensionValue)
+      ? "0"
+      : bodyExtensionValue;
   return {
     name: text(name), line: text(line),
     towerType: first(extra, ["Type", "type", "tower_type", "Tower Type", "tower type"]),
     legA: first(extra, ["Leg A", "leg_a"]), legB: first(extra, ["Leg B", "leg_b"]),
     legC: first(extra, ["Leg C", "leg_c"]), legD: first(extra, ["Leg D", "leg_d"]),
-    bodyExtension: first(extra, ["Body Ext (m)", "Body Ext", "body_ext", "body extension"]),
+    bodyExtension,
     height: first(extra, ["Tower Height (m)", "Tower Height", "tower_height", "height"]),
     weightTonnes: match ? String(Number(match[0])) : "",
   };

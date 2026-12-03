@@ -27,6 +27,8 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { useAccess } from "@/lib/access";
 import { supabase } from "@/lib/supabase";
+import { getTowerProgress as fetchResolvedTowerProgress } from "@/lib/api/tower-progress";
+import type { ResolvedMobileTowerProgress } from "@/types/daily-dockets";
 
 type ProjectRow = {
   id: string;
@@ -450,6 +452,9 @@ export default function ProjectProgressScreen() {
   const [dockets, setDockets] =
     useState<DocketRow[]>([]);
 
+  const [resolvedProgressByTower, setResolvedProgressByTower] =
+    useState<Record<string, ResolvedMobileTowerProgress>>({});
+
   const [labourRows, setLabourRows] =
     useState<LabourRow[]>([]);
 
@@ -487,6 +492,7 @@ export default function ProjectProgressScreen() {
     setProject(null);
     setTowers([]);
     setDockets([]);
+    setResolvedProgressByTower({});
     setLabourRows([]);
     setDefects([]);
     setDeliveries([]);
@@ -528,11 +534,12 @@ export default function ProjectProgressScreen() {
               const raw = await AsyncStorage.getItem(cacheKey);
               if (activeProjectIdRef.current !== projectId) return;
               if (raw) {
-                const cached = JSON.parse(raw) as { project?: ProjectRow; towers?: Tower[]; dockets?: DocketRow[] };
+                const cached = JSON.parse(raw) as { project?: ProjectRow; towers?: Tower[]; dockets?: DocketRow[]; resolvedProgressByTower?: Record<string, ResolvedMobileTowerProgress> };
                 if (cached.project?.id === projectId && Array.isArray(cached.towers) && Array.isArray(cached.dockets)) {
                   setProject(cached.project);
                   setTowers(cached.towers);
                   setDockets(cached.dockets);
+                  setResolvedProgressByTower(cached.resolvedProgressByTower ?? {});
                   setLoading(false);
                 }
               }
@@ -707,6 +714,20 @@ export default function ProjectProgressScreen() {
           setMaterialBundles(
             loadedMaterialBundles,
           );
+
+          try {
+            const progressResponse = await fetchResolvedTowerProgress(projectId);
+            if (activeProjectIdRef.current !== projectId) return;
+            setResolvedProgressByTower(progressResponse.progress);
+            if (cacheKey) void AsyncStorage.setItem(cacheKey, JSON.stringify({
+              project: loadedProject,
+              towers: loadedTowers,
+              dockets: loadedDockets,
+              resolvedProgressByTower: progressResponse.progress,
+            })).catch(() => undefined);
+          } catch (progressError) {
+            console.warn("Current project tower progress could not be refreshed; retaining cached progress.", progressError);
+          }
         } catch (error) {
           if (activeProjectIdRef.current !== projectId) return;
           console.error(
@@ -955,10 +976,7 @@ export default function ProjectProgressScreen() {
         return towers.map(
           (tower) => {
             const computedProgress =
-              getTowerProgress(
-                tower,
-                dockets,
-              );
+              resolvedProgressByTower[tower.id]?.totalProgressPercent ?? getTowerProgress(tower, dockets);
 
             const computedWeight =
               getTowerWeight(
@@ -1060,6 +1078,7 @@ export default function ProjectProgressScreen() {
         rawHoursByDocket,
         productionHoursByDocket,
         deliveryByTower,
+        resolvedProgressByTower,
       ],
     );
 

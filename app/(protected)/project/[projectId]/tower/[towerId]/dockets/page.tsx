@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { createSupabaseBrowser } from "@/lib/supabase";
 import TowerHeader from "@/components/towers/TowerHeader";
+import { resolveDocketWorkflowStatus, docketStatusLabel } from "@/lib/dockets/approval-workflow";
+import { loadTowerProgressForTowers, resolveTowerProgress, type ResolvedTowerProgress } from "@/lib/dockets/tower-progress";
 import {
   calculateProgressTotals,
   normalizeWorkerName,
@@ -265,17 +267,10 @@ function getProgress(docket: DocketRecord): number {
   return Math.round(getAssembly(docket) * 0.5 + getErection(docket) * 0.5);
 }
 
-type WorkflowStatus = "legacy"|"legacy_final"|"draft"|"submitted_bc"|"bc_changes_requested"|"client_pending"|"client_changes_requested"|"final";
-
-function getStatus(docket: DocketRecord): WorkflowStatus {
-  const value = String(docket.approval_status || "");
-  if (["legacy","legacy_final","draft","submitted_bc","bc_changes_requested","client_pending","client_changes_requested","final"].includes(value)) {
-    return value as WorkflowStatus;
-  }
-  if (docket.client_rep_name?.trim() && docket.signed_date?.trim()) return "legacy_final";
-  return "legacy";
+function getStatus(docket: DocketRecord): string {
+  return resolveDocketWorkflowStatus(docket);
 }
-function getStatusLabel(status: WorkflowStatus) {
+function getStatusLabel(status: string) {
   const labels: Record<WorkflowStatus, string> = {
     legacy: "In Progress",
     legacy_final: "Approved",
@@ -287,9 +282,11 @@ function getStatusLabel(status: WorkflowStatus) {
     final: "Final",
   };
 
-  return labels[status];
+  return labels[status as WorkflowStatus] || docketStatusLabel(status);
 }
-function getStatusClasses(status: WorkflowStatus) {
+type WorkflowStatus = "legacy"|"legacy_final"|"draft"|"submitted_bc"|"bc_changes_requested"|"client_pending"|"client_changes_requested"|"final";
+
+function getStatusClasses(status: string) {
   if (status === "final" || status === "legacy_final") {
     return "bg-emerald-50 text-emerald-700 border-emerald-200";
   }
@@ -423,6 +420,7 @@ export default function TowerDocketsPage() {
   const [plantRows, setPlantRows] = useState<PlantRow[]>([]);
   const [materialEvents, setMaterialEvents] = useState<MaterialEvent[]>([]);
   const [progressRows, setProgressRows] = useState<ProgressRecord[]>([]);
+  const [currentTowerProgress, setCurrentTowerProgress] = useState<ResolvedTowerProgress | null>(null);
   const [hourAllocations, setHourAllocations] = useState<HourAllocationRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [openDocketId, setOpenDocketId] = useState<string | null>(null);
@@ -504,6 +502,7 @@ export default function TowerDocketsPage() {
         setMaterialEvents([]);
         setProgressRows([]);
         setHourAllocations([]);
+        setCurrentTowerProgress(towerData ? resolveTowerProgress(towerData as TowerRecord, [], []) : null);
         return;
       }
 
@@ -591,6 +590,11 @@ export default function TowerDocketsPage() {
       setMaterialEvents((materialData || []) as MaterialEvent[]);
       setProgressRows((progressData || []) as ProgressRecord[]);
       setHourAllocations((allocationData || []) as HourAllocationRecord[]);
+      setCurrentTowerProgress(towerData ? resolveTowerProgress(
+        towerData as TowerRecord,
+        (progressData || []) as Parameters<typeof resolveTowerProgress>[1],
+        loadedDockets as Parameters<typeof resolveTowerProgress>[2],
+      ) : null);
     } finally {
       setLoading(false);
     }
@@ -646,43 +650,24 @@ export default function TowerDocketsPage() {
   }, [fetchData]);
 
   async function recalcTowerProgressAndStatus() {
-    const { data: activeDockets, error: activeError } = await supabase
-      .from("tower_daily_dockets")
-      .select("id")
-      .eq("project_id", projectId)
-      .is("deleted_at", null);
-    if (activeError) throw new Error("Docket lifecycle changed, but active Daily Dockets could not be loaded.");
-    const activeIds = ((activeDockets || []) as { id: string }[]).map((row) => row.id);
-    const { data: rows, error } = await supabase
-      .from("tower_docket_progress")
-      .select(
-        "docket_id,tower_id,progress_model,section_code,section_label,assembled_qty,erected_qty,assembly_today,assembly_overall,erection_today,erection_overall,assembly_weight,erection_weight",
-      )
-      .eq("tower_id", towerId)
-      .in("docket_id", activeIds.length ? activeIds : ["00000000-0000-0000-0000-000000000000"]);
-
-    if (error) {
-      throw new Error("Daily Docket was removed from active records, but tower progress failed to recalculate.");
-    }
-
-    const grouped = new Map<string, ProgressRecord[]>();
-    ((rows || []) as ProgressRecord[]).forEach((row) => {
-      const current = grouped.get(row.docket_id) || [];
-      current.push(row);
-      grouped.set(row.docket_id, current);
-    });
-
-    let maxProgress = 0;
-    grouped.forEach((groupRows) => {
-      const totals = progressForRows(groupRows);
-      maxProgress = Math.max(maxProgress, totals?.totalProgressPercent || 0);
-    });
+    const { data: towerRow, error: towerError } = await supabase.from("towers")
+      .select("id,extra_data").eq("id", towerId).single();
+    if (towerError || !towerRow) throw new Error("Docket lifecycle changed, but tower configuration could not be loaded.");
+    const { data: primaryDockets, error: primaryError } = await supabase.from("tower_daily_dockets")
+      .select("id,tower_id,docket_date,approval_status,deleted_at,progress_model,assembly_percent,erection_percent")
+      .eq("tower_id", towerId).is("deleted_at", null);
+    if (primaryError) throw new Error("Docket lifecycle changed, but active docket history could not be loaded.");
+    const current = (await loadTowerProgressForTowers(
+      supabase, [towerRow as TowerRecord], (primaryDockets || []) as DocketRecord[],
+    )).get(towerId);
+    if (!current) throw new Error("Daily Docket was removed from active records, but tower progress failed to recalculate.");
+    setCurrentTowerProgress(current);
 
     const { error: updateError } = await supabase
       .from("towers")
       .update({
-        progress: Math.round(maxProgress),
-        status: buildTowerStatus(maxProgress),
+        progress: Math.round(current.totalProgressPercent),
+        status: buildTowerStatus(current.totalProgressPercent),
         updated_at: new Date().toISOString(),
       })
       .eq("id", towerId);
@@ -1036,7 +1021,7 @@ export default function TowerDocketsPage() {
 
   return (
     <div className="p-3 md:p-8 space-y-4 bg-slate-50 min-h-screen">
-      {tower && <TowerHeader projectId={projectId} tower={tower} />}
+      {tower && <TowerHeader projectId={projectId} tower={tower} resolvedProgress={currentTowerProgress ?? undefined} />}
 
       <div className="bg-white border border-slate-200 rounded-2xl md:rounded-3xl shadow-sm overflow-hidden">
         <div className="p-4 md:p-6 border-b border-slate-200">
@@ -1234,7 +1219,10 @@ export default function TowerDocketsPage() {
 
                         <div className="text-right shrink-0">
                           <div className="text-2xl font-black text-slate-900">{progress}%</div>
-                          <div className="text-[11px] text-slate-500">Tower Progress</div>
+                          <div className="text-[11px] text-slate-500">Docket progress snapshot</div>
+                          <div className="mt-1 text-xs font-semibold text-blue-700">
+                            Current tower: {currentTowerProgress?.totalProgressPercent ?? 0}%
+                          </div>
                         </div>
                       </div>
 
@@ -1265,7 +1253,8 @@ export default function TowerDocketsPage() {
                       <div className="border-t border-slate-200 bg-slate-50 p-3 md:p-4 space-y-4">
                         <div className="rounded-2xl border border-slate-200 bg-white p-3">
                           <div className="mb-2">
-                            <div className="text-sm font-bold text-slate-800">Progress</div>
+                            <div className="text-sm font-bold text-slate-800">Progress recorded on this docket</div>
+                            <p className="text-xs text-slate-500">This historical snapshot can differ from current tower progress shown above.</p>
                           </div>
 
                           <div className="space-y-2">

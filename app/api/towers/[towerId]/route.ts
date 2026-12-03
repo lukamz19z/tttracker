@@ -53,7 +53,8 @@ export async function PUT(request: Request, context: RouteContext) {
     });
     if (result.error) {
       const message = result.error.message || "Tower details could not be saved.";
-      if (message.includes("TOWER_CONFIGURATION_LOCKED")) return NextResponse.json({ error: "Tower type and structural configuration are locked because operational records are associated with this tower. You can still edit its identifier, line and weight." }, { status: 409 });
+      if (message.includes("TOWER_CONFIGURATION_LOCKED")) return NextResponse.json({ error: "Tower type, legs and height are locked because operational records are associated with this tower. Body Extension applicability can be corrected with an audit reason." }, { status: 409 });
+      if (message.includes("TOWER_CONFIGURATION_REASON_REQUIRED")) return NextResponse.json({ error: "Enter a reason to correct Body Extension configuration on a tower with operational records." }, { status: 400 });
       if (message.includes("TOWER_CHANGED")) return NextResponse.json({ error: "Tower details changed elsewhere. Reload and try again." }, { status: 409 });
       if (message.includes("TOWER_IDENTIFIER_EXISTS")) return NextResponse.json({ error: "A tower with this identifier already exists in the project." }, { status: 409 });
       return NextResponse.json({ error: "Tower details could not be saved. Check the values and retry." }, { status: 400 });

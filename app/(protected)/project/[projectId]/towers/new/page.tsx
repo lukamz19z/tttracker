@@ -234,7 +234,7 @@ export default function NewTowerPage() {
             label="Body Ext (m)"
             value={bodyExt}
             onChange={setBodyExt}
-            placeholder="e.g. 0"
+            placeholder="0 = none; metres e.g. 3"
           />
 
           <Input

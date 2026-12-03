@@ -176,5 +176,8 @@ test("mobile copy path uses narrow endpoint, cache, synchronous double-tap guard
   assert.match(copy, /editorEditedFields\.current\.add\(field\)/);
   assert.match(shell, /editedFields\.has\(field\)/);
   assert.doesNotMatch(route, /mobileProgressContext|loadOutstandingMobileMaterialIssues|loadMobileBundleTransferContext|\.select\("\*"\)/);
-  assert.ok(screen.indexOf("setEditorPayload(localPayload)") < screen.indexOf("void getDailyDocketEditor({", screen.indexOf("setEditorPayload(localPayload)")));
+  const localHydration = screen.indexOf("setEditorPayload(readyPayload)");
+  const backgroundHydration = screen.indexOf("hydrateNewEditor({", localHydration);
+  assert.ok(localHydration >= 0 && backgroundHydration > localHydration, "the cached/blank draft must render before setup revalidation starts");
+  assert.match(screen.slice(screen.indexOf("const hydrateNewEditor"), screen.indexOf("const refresh = useCallback")), /withDocketSetupTimeout\([\s\S]*getDailyDocketEditor/);
 });

@@ -9,6 +9,7 @@ import {
   SECTION_PROGRESS_WEIGHTS,
   SECTION_V2_DEFS,
 } from "@/lib/dockets/calculations";
+import { inferTowerHasBodyExtension } from "@/lib/dockets/tower-progress";
 
 type ServiceClient = SupabaseClient;
 
@@ -227,43 +228,7 @@ export function mobileDocketApiError(error: unknown) {
 }
 
 export function inferBodyExtension(tower: any) {
-  const extra =
-    tower?.extra_data &&
-    typeof tower.extra_data === "object"
-      ? tower.extra_data
-      : {};
-
-  for (const [rawKey, rawValue] of Object.entries(extra)) {
-    const key = rawKey
-      .toLowerCase()
-      .replace(/[_\-.()/]+/g, " ");
-
-    const bodyExtensionKey =
-      (key.includes("body") &&
-        (key.includes("ext") ||
-          key.includes("extension"))) ||
-      key.trim() === "be";
-
-    if (!bodyExtensionKey) continue;
-
-    if (typeof rawValue === "number") {
-      return rawValue > 0;
-    }
-
-    const value = clean(rawValue).toLowerCase();
-
-    if (
-      ["no", "false", "none", "0", "not required"].includes(
-        value,
-      )
-    ) {
-      return false;
-    }
-
-    if (value) return true;
-  }
-
-  return true;
+  return inferTowerHasBodyExtension(tower);
 }
 
 export function blankSectionV2Rows() {

@@ -133,8 +133,15 @@ function readExtraBodyExtensionValue(extra: Record<string, unknown>) {
 export function inferTowerHasBodyExtension(tower: TowerRecord | null) {
   const extra = tower?.extra_data || {};
   const value = readExtraBodyExtensionValue(extra);
+  // Keep a potentially applicable section in the denominator until tower
+  // configuration is explicitly confirmed. Never infer applicability from
+  // whether a docket happened to contain a BE progress row.
   if (value !== null) return value;
   return true;
+}
+
+export function configuredTowerHasBodyExtension(tower: TowerRecord | null): boolean | null {
+  return readExtraBodyExtensionValue(tower?.extra_data || {});
 }
 
 // Changes-requested records retain their submitted operational progress.
@@ -197,6 +204,7 @@ export type ResolvedTowerProgress = {
   status: ReturnType<typeof buildTowerProgressStatus>;
   latestDocketDate: string | null;
   source: "section_v2" | "legacy";
+  bodyExtensionConfiguration: "included" | "excluded" | "unconfirmed";
   sectionV2Rows?: NonNullable<ReturnType<typeof calculateTowerSectionProgress>>["sectionV2Rows"];
 };
 
@@ -215,15 +223,19 @@ export function resolveTowerProgress(
     .map((docket) => docket.docket_date)
     .filter((date): date is string => typeof date === "string" && date.length > 0 && !isFutureDocketDate(date))
     .sort().at(-1) || null;
+  const configuredBodyExtension = configuredTowerHasBodyExtension(tower);
+  const hasBodyExtension = configuredBodyExtension ?? true;
   const sectionTotals = calculateTowerSectionProgress(
-    tower.id, towerRows, dockets, inferTowerHasBodyExtension(tower),
+    tower.id, towerRows, dockets, hasBodyExtension,
   );
   if (sectionTotals) return {
     assemblyPercent: sectionTotals.assemblyPercent,
     erectionPercent: sectionTotals.erectionPercent,
     totalProgressPercent: sectionTotals.totalProgressPercent,
     status: buildTowerProgressStatus(sectionTotals.totalProgressPercent),
-    latestDocketDate, source: "section_v2", sectionV2Rows: sectionTotals.sectionV2Rows,
+    latestDocketDate, source: "section_v2",
+    bodyExtensionConfiguration: configuredBodyExtension === null ? "unconfirmed" : configuredBodyExtension ? "included" : "excluded",
+    sectionV2Rows: sectionTotals.sectionV2Rows,
   };
 
   // Preserve the existing primary-docket legacy fallback and 50/50 formula.
@@ -241,6 +253,7 @@ export function resolveTowerProgress(
   return {
     assemblyPercent, erectionPercent, totalProgressPercent,
     status: buildTowerProgressStatus(totalProgressPercent),
+    bodyExtensionConfiguration: configuredBodyExtension === null ? "unconfirmed" : configuredBodyExtension ? "included" : "excluded",
     latestDocketDate, source: "legacy",
   };
 }

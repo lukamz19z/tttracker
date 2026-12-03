@@ -119,7 +119,7 @@ export async function GET(request: Request) {
         erected_qty: clean(row.erection_overall ?? row.erection_today ?? row.erected_qty),
       })),
       sectionV2Rows: rowsFor(towerId),
-      hasBodyExtension: progressModel === "section_v2" ? progressRows.some((row) => clean(row.section_code).toUpperCase() === "BE") : inferBodyExtension(towerResult.data),
+      hasBodyExtension: inferBodyExtension(towerResult.data),
       primaryWorkActivity: clean(primary?.activity) || "mixed", primaryWorkNotes: clean(primary?.reason),
       additionalTowerWork: other.filter((row) => otherTowers.some((tower) => tower.id === clean(row.target_tower_id))).map((row) => ({
         ui_id: crypto.randomUUID(),

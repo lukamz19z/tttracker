@@ -57,6 +57,7 @@ import {
   toNumber,
 } from "@/lib/dockets/calculations";
 import { supabase } from "@/lib/supabase";
+import { inferTowerHasBodyExtension } from "../../../lib/dockets/tower-progress";
 import { useSync } from "@/contexts/SyncContext";
 import { listLocalDailyDocketDrafts, removeLocalDailyDocketDraft, saveLocalDailyDocketDraft, type LocalDailyDocketDraft } from "@/lib/dockets/local-draft-store";
 import type {
@@ -662,7 +663,7 @@ export default function DailyDocketScreen() {
             line: tower.line,
             status: tower.status,
             progress: tower.progress,
-            has_body_extension: typeof tower.extra_data?.has_body_extension === "boolean" ? tower.extra_data.has_body_extension : true,
+            has_body_extension: inferTowerHasBodyExtension(tower),
           };
           const localShell = createLocalDailyDocketShell({
             projectId,
@@ -687,7 +688,7 @@ export default function DailyDocketScreen() {
             line: row.line,
             status: row.status,
             progress: row.progress,
-            has_body_extension: typeof row.extra_data?.has_body_extension === "boolean" ? row.extra_data.has_body_extension : true,
+            has_body_extension: inferTowerHasBodyExtension(row),
           }));
           const localPayload: DailyDocketEditorPayload = cachedPayload ? {
             ...cachedPayload,

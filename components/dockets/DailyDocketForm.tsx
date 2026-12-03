@@ -33,6 +33,7 @@ import {
   toNumber,
   validateDelayHoursAgainstRawShifts,
 } from "@/lib/dockets/calculations";
+import { inferTowerHasBodyExtension as resolveTowerBodyExtension, loadTowerProgressForTowers } from "@/lib/dockets/tower-progress";
 
 type LabourRow = {
   worker_name: string;
@@ -581,91 +582,6 @@ function normaliseText(value: unknown) {
     .toLowerCase()
     .replace(/[_\-.()/]+/g, " ")
     .replace(/\s+/g, " ");
-}
-
-function parsePositiveIndicator(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value === "number" && Number.isFinite(value)) return value > 0;
-
-  const text = normaliseText(value);
-  if (!text) return null;
-
-  if (["yes", "y", "true", "included", "include", "required", "req", "body extension"].includes(text)) {
-    return true;
-  }
-
-  if (["no", "n", "false", "none", "nil", "na", "n a", "not required", "not included"].includes(text)) {
-    return false;
-  }
-
-  const match = text.replace(/,/g, "").match(/-?\d+(\.\d+)?/);
-  if (match) {
-    const n = Number(match[0]);
-    if (Number.isFinite(n)) return n > 0;
-  }
-
-  return null;
-}
-
-function readExtraBodyExtensionValue(extra: Record<string, unknown>) {
-  const bodyExtensionKeys = [
-    "Body Extension",
-    "Body Extensions",
-    "Body Extension Height",
-    "Body Extension Length",
-    "Body Extension Qty",
-    "Body Extension Required",
-    "Body Ext (m)",
-    "BODY EXT (M)",
-    "Body Ext",
-    "Body Ext.",
-    "BE",
-    "BE Height",
-    "Extension",
-    "Extension Height",
-    "body_extension",
-    "body_extensions",
-    "body_extension_height",
-    "body_ext_m",
-    "body_ext",
-  ].map(normaliseText);
-
-  const normalisedExtra = Object.entries(extra).map(([key, value]) => ({
-    key,
-    normalisedKey: normaliseText(key),
-    value,
-  }));
-
-  for (const expectedKey of bodyExtensionKeys) {
-    const found = normalisedExtra.find((entry) => entry.normalisedKey === expectedKey);
-    if (!found) continue;
-    const parsed = parsePositiveIndicator(found.value);
-    if (parsed !== null) return parsed;
-  }
-
-  for (const entry of normalisedExtra) {
-    const key = entry.normalisedKey;
-    const looksLikeBodyExtensionKey =
-      (key.includes("body") && (key.includes("ext") || key.includes("extension"))) ||
-      key === "be" ||
-      key === "b e";
-
-    if (!looksLikeBodyExtensionKey) continue;
-    const parsed = parsePositiveIndicator(entry.value);
-    if (parsed !== null) return parsed;
-  }
-
-  const joinedExtra = Object.values(extra).map(normaliseText).join(" ");
-  if (/\bbody\s*(ext|extension)\b/.test(joinedExtra)) return true;
-
-  return null;
-}
-
-function inferTowerHasBodyExtension(tower: TowerRecord | null) {
-  const extra = tower?.extra_data || {};
-  const value = readExtraBodyExtensionValue(extra);
-  if (value !== null) return value;
-  return true;
 }
 
 function makeUiId() {
@@ -1581,7 +1497,7 @@ export default function DailyDocketForm({
 
       setTowerLabel(line ? `${towerName} (${line})` : towerName);
 
-      const hasBodyExtFromCsv = inferTowerHasBodyExtension(towerData);
+      const hasBodyExtFromCsv = resolveTowerBodyExtension(towerData);
       setHasBodyExtension(hasBodyExtFromCsv);
 
       if (!hasBodyExtFromCsv) {
@@ -1617,7 +1533,7 @@ export default function DailyDocketForm({
           tower.extra_data?.tower_no ||
           "Tower"
         ),
-        has_body_extension: inferTowerHasBodyExtension(tower as TowerRecord),
+        has_body_extension: resolveTowerBodyExtension(tower as TowerRecord),
       }));
 
       setProjectTowers(towersForProject);
@@ -4314,52 +4230,25 @@ export default function DailyDocketForm({
     if (saved.error || !saved.data) {
       throw new Error("Daily docket saved, but tower progress could not be recalculated.");
     }
-    const savedRows = saved.data as SavedTowerProgressRow[];
     const workedTowers = new Map<string, boolean>([[towerId, hasBodyExtension]]);
     additionalTowerWork.forEach((work) => {
       if (work.target_tower_id) workedTowers.set(work.target_tower_id, work.has_body_extension);
     });
-    const targetProgress = new Map<string, number>();
-    for (const [targetTowerId, towerHasBodyExtension] of workedTowers) {
-      const towerRows = savedRows.filter((row) => row.tower_id === targetTowerId);
-      const totals = calculateProgressTotals({
-        // Additional towers use Section V2; preserve existing legacy primary dockets.
-        progressModel: targetTowerId === towerId ? progressModel : "section_v2",
-        sectionV2Rows: sectionV2RowsFromSavedProgress(towerRows, towerHasBodyExtension),
-        legacyRows: towerRows.map((row) => ({
-          section_label: toStringValue(row.section_label || row.section),
-          assembled_qty: row.assembled_qty,
-          erected_qty: row.erected_qty,
-        })),
-        hasBodyExtension: towerHasBodyExtension,
-      });
-      targetProgress.set(targetTowerId, totals.totalProgressPercent);
+    const { data: towerRows, error: towersError } = await supabase
+      .from("towers").select("id,extra_data").in("id", [...workedTowers.keys()]);
+    if (towersError || !towerRows?.length) {
+      throw new Error("Docket saved, but worked tower configuration could not be reloaded.");
     }
+    const resolved = await loadTowerProgressForTowers(supabase, towerRows, []);
 
-    for (const [targetTowerId, calculatedProgress] of targetProgress.entries()) {
-      const { data: towerRow, error: towerLoadError } = await supabase
-        .from("towers")
-        .select("id, progress")
-        .eq("id", targetTowerId)
-        .single();
-
-      if (towerLoadError || !towerRow) {
-        throw new Error("Docket saved, but a worked tower could not be reloaded.");
-      }
-
-      // Progress rows are cumulative overall percentages. Keep the existing
-      // tower value if an older docket is edited so historical edits cannot
-      // accidentally move a tower backwards.
-      const nextProgress = Math.max(
-        toNumber(towerRow?.progress),
-        calculatedProgress
-      );
+    for (const targetTowerId of workedTowers.keys()) {
+      const calculatedProgress = resolved.get(targetTowerId)?.totalProgressPercent ?? 0;
 
       const towerUpdateRes = await supabase
         .from("towers")
         .update({
-          progress: Math.round(nextProgress),
-          status: buildTowerStatus(nextProgress),
+          progress: Math.round(calculatedProgress),
+          status: buildTowerStatus(calculatedProgress),
           updated_at: new Date().toISOString(),
         })
         .eq("id", targetTowerId);
@@ -6861,7 +6750,7 @@ const deleteRes = await supabase
           .single();
 
         setHasBodyExtension(
-          inferTowerHasBodyExtension((tower as TowerRecord | null) || null)
+          resolveTowerBodyExtension((tower as TowerRecord | null) || null)
         );
 
         setSectionV2Rows((configured) =>
