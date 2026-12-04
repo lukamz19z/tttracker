@@ -30,7 +30,8 @@ function text(value: unknown) {
 
 function first(extra: Record<string, unknown>, keys: string[]) {
   for (const key of keys) {
-    const value = extra[key];
+    const match = Object.keys(extra).find((candidate) => candidate.trim().toLowerCase() === key.trim().toLowerCase());
+    const value = match === undefined ? undefined : extra[match];
     if (value != null && String(value).trim() !== "") return String(value);
   }
   return "";
