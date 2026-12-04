@@ -11,6 +11,9 @@ export type TowerMetadataDraft = {
   weightTonnes: string;
 };
 
+export type TowerStructuralField = "towerType" | "legA" | "legB" | "legC" | "legD" | "height";
+const STRUCTURAL_FIELDS: TowerStructuralField[] = ["towerType", "legA", "legB", "legC", "legD", "height"];
+
 const RESERVED = new Set([
   "type", "tower type", "tower_type", "leg a", "leg_a", "leg b", "leg_b",
   "leg c", "leg_c", "leg d", "leg_d", "body ext (m)", "body ext",
@@ -59,6 +62,29 @@ export function towerMetadataDraft(name: string | null, line: string | null, ext
     bodyExtension,
     height: first(extra, ["Tower Height (m)", "Tower Height", "tower_height", "height"]),
     weightTonnes: match ? String(Number(match[0])) : "",
+  };
+}
+
+/** Use server-current structure for fields the editor did not change.
+ * This prevents stale page metadata from being resent as a real edit while
+ * preserving explicit user changes for the RPC to validate and lock. */
+export function mergeUnchangedTowerStructure(
+  submitted: TowerMetadataDraft,
+  current: TowerMetadataDraft,
+  editedFields: unknown,
+): TowerMetadataDraft {
+  if (!Array.isArray(editedFields)) return submitted;
+  const edited = new Set(editedFields.filter((field): field is TowerStructuralField =>
+    typeof field === "string" && STRUCTURAL_FIELDS.includes(field as TowerStructuralField),
+  ));
+  return {
+    ...submitted,
+    towerType: edited.has("towerType") ? submitted.towerType : current.towerType,
+    legA: edited.has("legA") ? submitted.legA : current.legA,
+    legB: edited.has("legB") ? submitted.legB : current.legB,
+    legC: edited.has("legC") ? submitted.legC : current.legC,
+    legD: edited.has("legD") ? submitted.legD : current.legD,
+    height: edited.has("height") ? submitted.height : current.height,
   };
 }
 

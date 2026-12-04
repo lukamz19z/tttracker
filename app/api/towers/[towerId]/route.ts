@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { userHasAccess } from "@/lib/access/server";
 import { assertQualityProjectAccess, requireQualityUser } from "@/lib/quality/server";
-import { buildTowerExtraData, parseTowerWeightTonnes, type TowerMetadataDraft } from "@/lib/towers/metadata";
+import { buildTowerExtraData, mergeUnchangedTowerStructure, parseTowerWeightTonnes, towerMetadataDraft, type TowerMetadataDraft } from "@/lib/towers/metadata";
 
 type RouteContext = { params: Promise<{ towerId: string }> };
 
@@ -33,12 +33,14 @@ export async function PUT(request: Request, context: RouteContext) {
     if (!name) return NextResponse.json({ error: "Tower identifier is required." }, { status: 400 });
     const rawWeight = draft?.weightTonnes;
     const weightTonnes = parseTowerWeightTonnes(rawWeight);
-    const completeDraft: TowerMetadataDraft = {
+    const submittedDraft: TowerMetadataDraft = {
       name, line: clean(draft?.line), towerType: clean(draft?.towerType),
       legA: clean(draft?.legA), legB: clean(draft?.legB), legC: clean(draft?.legC), legD: clean(draft?.legD),
       bodyExtension: clean(draft?.bodyExtension), height: clean(draft?.height),
       weightTonnes: weightTonnes == null ? "" : String(weightTonnes),
     };
+    const currentDraft = towerMetadataDraft(tower.name ?? null, tower.line ?? null, tower.extra_data as Record<string, unknown> | null);
+    const completeDraft = mergeUnchangedTowerStructure(submittedDraft, currentDraft, body.structuralFieldsEdited);
     const extraData = buildTowerExtraData(tower.extra_data as Record<string, unknown> | null, completeDraft, weightTonnes);
     const result = await service.rpc("v1_update_tower_metadata", {
       p_tower_id: towerId,
@@ -66,4 +68,8 @@ export async function PUT(request: Request, context: RouteContext) {
     console.error("V1 tower metadata update failed", error);
     return NextResponse.json({ error: message }, { status: message.includes("non-negative") ? 400 : 500 });
   }
+}
+
+export async function PATCH(request: Request, context: RouteContext) {
+  return PUT(request, context);
 }

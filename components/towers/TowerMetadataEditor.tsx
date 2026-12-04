@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createSupabaseBrowser } from "@/lib/supabase";
 import { towerMetadataDraft, type TowerMetadataDraft } from "@/lib/towers/metadata";
 
@@ -10,12 +10,17 @@ export default function TowerMetadataEditor({ projectId, tower, onSaved }: { pro
   const supabase = useMemo(() => createSupabaseBrowser(), []);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<TowerMetadataDraft>(() => towerMetadataDraft(tower.name ?? null, tower.line ?? null, tower.extra_data ?? null));
+  const baselineDraft = useRef(draft);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open) setDraft(towerMetadataDraft(tower.name ?? null, tower.line ?? null, tower.extra_data ?? null));
+    if (open) {
+      const next = towerMetadataDraft(tower.name ?? null, tower.line ?? null, tower.extra_data ?? null);
+      baselineDraft.current = next;
+      setDraft(next);
+    }
   }, [open, tower]);
 
   function update<K extends keyof TowerMetadataDraft>(key: K, value: TowerMetadataDraft[K]) {
@@ -32,10 +37,12 @@ export default function TowerMetadataEditor({ projectId, tower, onSaved }: { pro
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error("Your session has expired. Sign in again and retry.");
+      const structuralFieldsEdited = (["towerType", "legA", "legB", "legC", "legD", "height"] as const)
+        .filter((field) => draft[field].trim() !== baselineDraft.current[field].trim());
       const response = await fetch(`/api/towers/${encodeURIComponent(tower.id)}`, {
-        method: "PUT",
+        method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ projectId, draft, reason }),
+        body: JSON.stringify({ projectId, draft, reason, structuralFieldsEdited }),
       });
       const payload = await response.json() as { error?: string; tower?: Tower };
       if (!response.ok || !payload.tower) throw new Error(payload.error || "Tower details could not be saved.");

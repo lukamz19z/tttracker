@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import { PGlite } from "@electric-sql/pglite";
-import { buildTowerExtraData, parseTowerWeightTonnes, towerMetadataDraft } from "../lib/towers/metadata.ts";
+import { buildTowerExtraData, mergeUnchangedTowerStructure, parseTowerWeightTonnes, towerMetadataDraft } from "../lib/towers/metadata.ts";
 
 async function loadTypeScriptModule(path, mocks = {}) {
   const source = await readFile(new URL(path, import.meta.url), "utf8");
@@ -139,6 +139,35 @@ test("T87's current editor payload preserves absent height and unchanged type an
   assert.equal(legacyDraft.towerType, "VSL+3");
   assert.equal(legacyDraft.legA, "3");
   assert.equal(legacyDraft.height, "75.00");
+});
+
+test("PATCH Body Extension-only save replaces stale untouched structural fields with current server values", async () => {
+  const current = { tower_type: "VSL+3", leg_a: "3.0", "Leg B": 3, "Leg C": "3", "Leg D": "3", "Tower Height": "75.00", "Tower Weight (t)": "58.31" };
+  const staleDraft = {
+    ...towerMetadataDraft("5C3/5C1-087", "1", { Type: "VSL+3", "Leg A": "3", "Leg B": "3", "Leg C": "3", "Leg D": "3", "Tower Weight (t)": "58.31" }),
+    bodyExtension: "0",
+  };
+  const currentDraft = towerMetadataDraft("5C3/5C1-087", "1", current);
+  const merged = mergeUnchangedTowerStructure(staleDraft, currentDraft, []);
+  const payload = buildTowerExtraData(current, merged, parseTowerWeightTonnes(merged.weightTonnes));
+  assert.equal(payload.Type, "VSL+3");
+  assert.equal(payload["Leg A"], "3.0");
+  assert.equal(payload["Leg B"], "3");
+  assert.equal(payload["Tower Height (m)"], "75.00");
+  assert.equal(payload["Body Ext (m)"], "0");
+
+  const explicitEdit = mergeUnchangedTowerStructure({ ...staleDraft, towerType: "VSL+6" }, currentDraft, ["towerType"]);
+  assert.equal(explicitEdit.towerType, "VSL+6");
+  assert.equal(explicitEdit.legA, currentDraft.legA);
+
+  const [editor, route] = await Promise.all([
+    readFile(new URL("../components/towers/TowerMetadataEditor.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/towers/[towerId]/route.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(editor, /method: "PATCH"/);
+  assert.match(editor, /structuralFieldsEdited/);
+  assert.match(route, /mergeUnchangedTowerStructure/);
+  assert.match(route, /export async function PATCH/);
 });
 
 test("forward RPC migration allows audited Body Extension correction but still blocks real structural edits", async () => {
